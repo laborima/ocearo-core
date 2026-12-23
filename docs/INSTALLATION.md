@@ -25,7 +25,7 @@ This guide covers the complete installation of Ocearo Core and its dependencies.
 ### Optional (for full functionality)
 
 - **Ollama** — AI-written messages
-- **Kokoro**, **Piper** or **eSpeak** — text-to-speech (Kokoro is the default, see the [README](../../README.md#voice-and-ai-optional))
+- **Kokoro**, **Piper** or **eSpeak** — text-to-speech (Kokoro is the default, see the [README](../README.md#voice-and-ai-optional))
 - **Audio output device** — to hear the announcements
 - **p7zip-full** — to extract the SHOM bathymetry archives
 
@@ -305,4 +305,4 @@ After installation:
 
 1. [Configure the plugin](CONFIGURATION.md)
 2. [Understand the architecture](ARCHITECTURE.md)
-3. [Test the features](../README.md#examples)
+3. [Try the HTTP API](../README.md#http-api)
