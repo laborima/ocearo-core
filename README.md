@@ -85,9 +85,17 @@ Proxies to [`@meri-imperiumi/signalk-logbook`](https://www.npmjs.com/package/@me
 - **Signal K Server** 2.x (tested with 2.33) on **Node.js ≥ 20**.
 - Optional: [Ollama](https://ollama.com) for AI-written messages, a TTS engine for the voice (see below), `p7zip-full` for the SHOM archives (`sudo apt install p7zip-full`).
 
-### Install from source
+### Install
 
-Ocearo Core is not yet in the Signal K Appstore. Install it into the server from a clone:
+In the Signal K Admin UI: **Appstore → Available**, look for `ocearo-core`, install and restart the server. Or by hand:
+
+```bash
+cd ~/.signalk
+npm install ocearo-core
+sudo systemctl restart signalk
+```
+
+From source, to follow the development:
 
 ```bash
 git clone https://github.com/laborima/ocearo-core.git ~/ocearo-core
@@ -96,7 +104,7 @@ npm install ~/ocearo-core/plugin
 sudo systemctl restart signalk
 ```
 
-Then enable it in **Admin UI → Server → Plugin Config → Océaro Core**. To update: `git -C ~/ocearo-core pull` and restart the server.
+Then enable it in **Admin UI → Server → Plugin Config → Océaro Core**. To update an install from source: `git -C ~/ocearo-core pull` and restart the server.
 
 ### Companion Signal K plugins
 
@@ -132,7 +140,7 @@ Kokoro, with the helper script shipped in this repository:
 sudo mkdir -p /opt/kokoro && sudo chown "$USER" /opt/kokoro
 python3 -m venv /opt/kokoro/venv
 /opt/kokoro/venv/bin/pip install kokoro-onnx soundfile
-cp ~/ocearo-core/plugin/scripts/ocearo-tts.py /opt/kokoro/
+cp ~/.signalk/node_modules/ocearo-core/scripts/ocearo-tts.py /opt/kokoro/
 cd /opt/kokoro
 wget https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
 wget https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin

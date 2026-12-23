@@ -2,9 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-23
 
-A full review of the plugin, centred on what the crew relies on: the alarms, the voice and the autopilot.
+First release on npm: install it from the Signal K App Store. A full review of the plugin, centred on what the crew relies on: the alarms, the voice and the autopilot.
 
 ### Added
 
@@ -29,7 +29,7 @@ A full review of the plugin, centred on what the crew relies on: the alarms, the
 
 ## [1.3.0] - 2026-11-15
 
-Fixes from days on board, the package made ready for npm and the Signal K App Store, and a full test on a Raspberry Pi 5 with Signal K server 2.37. First release on npm: install it from the App Store.
+Fixes from days on board, the package made ready for npm and the Signal K App Store, and a full test on a Raspberry Pi 5 with Signal K server 2.37. Not published on npm.
 
 ### Added
 
