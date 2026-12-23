@@ -57,3 +57,20 @@ test('a real alarm is analysed and spoken', async () => {
     assert.strictEqual(result.shouldSpeak, true);
     assert.strictEqual(calls.memory, 1);
 });
+
+test('an alarm is said as it is, without waiting for the AI', async () => {
+    const { analyzer, calls } = setup();
+    const result = await analyzer.processAlert(flat('alarm', 'Bilge water high'), {});
+    assert.strictEqual(calls.llm, 0);
+    assert.ok(typeof result.speech === 'string' && !/undefined|\{value\}/.test(result.speech));
+});
+
+test('an alert comes back when it gets worse, not when it only lasts', async () => {
+    const { analyzer } = setup();
+    assert.ok(await analyzer.processAlert(flat('warn'), {}));
+    assert.strictEqual(await analyzer.processAlert(flat('warn'), {}), null);
+    assert.ok(await analyzer.processAlert(flat('emergency'), {}));
+    assert.strictEqual(await analyzer.processAlert(flat('emergency'), {}), null);
+    analyzer._lastSent.get('notifications.propulsion.port.waterInFuel').at -= 3 * 60_000;
+    assert.ok(await analyzer.processAlert(flat('emergency'), {}), 'an emergency is repeated');
+});

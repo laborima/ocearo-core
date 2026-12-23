@@ -77,12 +77,14 @@ class BathymetryManager {
         if (this.autoDownload) {
             // First look once the position is known, then every 15 min
             this.timer = setInterval(() => this._autoCheck(), CHECK_INTERVAL_MS);
-            setTimeout(() => this._autoCheck(), 30 * 1000).unref?.();
+            this.firstCheck = setTimeout(() => this._autoCheck(), 30 * 1000);
+            this.firstCheck.unref?.();
         }
         this.app.debug(`Bathymetry: ${this.regions.size} SHOM region(s) in ${this.regionsDir}`);
     }
 
     stop() {
+        clearTimeout(this.firstCheck);
         if (this.timer) clearInterval(this.timer);
         this.timer = null;
     }

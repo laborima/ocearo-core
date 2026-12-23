@@ -33,10 +33,10 @@ Steps to reproduce the behavior:
 A clear description of what you expected to happen.
 
 **Environment:**
-- Signal K Server version: [e.g., 1.46.0]
-- Node.js version: [e.g., 18.17.0]
+- Signal K Server version: [e.g., 2.37.0]
+- Node.js version: [e.g., 24.1.0]
 - OS: [e.g., Raspberry Pi OS, Ubuntu 22.04]
-- Ocearo Core version: [e.g., 1.0.0]
+- Ocearo Core version: [e.g., 1.3.0]
 
 **Logs**
 Include relevant log output from Signal K server.
@@ -75,10 +75,10 @@ Enhancement suggestions are tracked as GitHub issues. When creating an enhanceme
 
 ### Prerequisites
 
-- Node.js >= 18.0.0
+- Node.js >= 20
 - Signal K Server (for testing)
 - Ollama (optional, for LLM testing)
-- Piper or eSpeak (optional, for TTS testing)
+- Kokoro, Piper or eSpeak (optional, for TTS testing)
 
 ### Getting Started
 
@@ -116,47 +116,18 @@ We use ESLint for code quality. Key conventions:
 - **No `var`** - Use `const` or `let`
 - **Explicit types** - Avoid ambiguous variable names
 - **4 spaces** indentation
-- **Braces on new lines** for classes and methods
 - **JSDoc comments** for public methods
-
-Example:
-```javascript
-/**
- * Analyze weather conditions and generate recommendations
- * @param {Object} vesselData - Current vessel data from Signal K
- * @param {Object} context - Memory context
- * @returns {Promise<Object>} Analysis result with recommendations
- */
-async analyzeConditions(vesselData, context)
-{
-    const weatherData = await this.weatherProvider.getWeatherData(vesselData.position);
-    
-    if (!weatherData?.current)
-    {
-        throw new Error('Weather data incomplete');
-    }
-    
-    // ... implementation
-}
-```
 
 ### Commit Messages
 
-Follow this format:
+One line, in English:
+
 ```
-[Type] - Short description
-
-Longer description if needed.
-
-Fixes #123
+[Type] Short description
+Fix #123 - [Bug] Short description
 ```
 
-Types:
-- `[Feature]` - New features
-- `[Bug]` - Bug fixes
-- `[Cleanup]` - Code cleanup/refactoring
-- `[Docs]` - Documentation changes
-- `[Test]` - Test additions/changes
+Types: `[Feature]`, `[Bug]`, `[Setup]`, `[Cleanup]`, `[Migration]`, `[Security]`, `[Merge]`.
 
 ### Adding New Features
 
@@ -181,7 +152,7 @@ Types:
 
 2. Register in `src/brain/index.js`
 
-3. Add i18n translations in `src/common/index.js`
+3. Add its texts to both files of `config/locales/`, and a test in `test/`
 
 #### Adding a New Data Provider
 
@@ -205,40 +176,9 @@ Types:
 
 #### Adding Translations
 
-Add entries to both `en` and `fr` sections in `src/common/index.js`:
+The texts are in `plugin/config/locales/en.json` and `fr.json`, with the same keys in both. A new language is a new file there.
 
-```javascript
-const i18n = {
-    translations: {
-        en: {
-            my_new_key: 'English text with {variable}',
-            // ...
-        },
-        fr: {
-            my_new_key: 'Texte français avec {variable}',
-            // ...
-        }
-    }
-};
-```
-
-## Project Structure
-
-```
-plugin/
-├── index.js              # Plugin entry point
-├── schema.json           # Configuration schema for Admin UI
-├── src/
-│   ├── brain/           # Orchestrator and scheduling
-│   ├── analyses/        # Analysis modules (weather, sail, alerts)
-│   ├── dataprovider/    # Data providers (SignalK, weather, tides)
-│   ├── llm/             # LLM integration (Ollama)
-│   ├── voice/           # TTS output (Piper, eSpeak)
-│   ├── memory/          # Contextual memory management
-│   ├── logbook/         # Logbook integration
-│   └── common/          # Shared utilities, i18n, constants
-└── docs/                # Documentation
-```
+The layout of the code is in the [README](README.md#development), how it works in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Questions?
 

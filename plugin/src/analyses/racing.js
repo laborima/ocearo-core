@@ -53,19 +53,23 @@ class RacingAnalyzer {
             const nav = vesselData.navigation || {};
             const env = vesselData.environment || {};
 
-            const sogMs = nav.speedOverGround || 0;
-            const sogKts = sogMs * 1.94384;
-            const cogRad = nav.courseOverGroundTrue || nav.headingTrue || 0;
-            const cogDeg = cogRad * 180 / Math.PI;
-            const headingDeg = (nav.headingTrue || cogRad) * 180 / Math.PI;
+            const first = (...values) => values.find(Number.isFinite);
+            const headingRad = first(nav.headingTrue, nav.courseOverGroundTrue);
+            const windSpeedMs = first(env.wind?.speedTrue, env.wind?.speedApparent);
+            const windAngleRad = first(env.wind?.angleTrueWater, env.wind?.angleApparent);
+            const bearingDeg = courseData.bearing;
+            // Tactics on a made-up northerly or a mark dead ahead would be
+            // worse than none
+            if (![headingRad, windSpeedMs, windAngleRad, bearingDeg].every(Number.isFinite)) {
+                return this._missingDataResult(nextWaypoint);
+            }
 
-            const windSpeedMs = env.wind?.speedTrue || env.wind?.speedApparent || 0;
+            const sogKts = (nav.speedOverGround || 0) * 1.94384;
+            const cogDeg = first(nav.courseOverGroundTrue, headingRad) * 180 / Math.PI;
+            const headingDeg = headingRad * 180 / Math.PI;
             const windSpeedKts = windSpeedMs * 1.94384;
-            const windAngleRad = env.wind?.angleTrueWater || env.wind?.angleApparent || 0;
             const windAngleDeg = windAngleRad * 180 / Math.PI;
             const windDirDeg = this._normalizeAngle(headingDeg + windAngleDeg);
-
-            const bearingDeg = courseData.bearing ?? 0;
             const distanceNM = courseData.distanceNM ?? 0;
 
             // True Wind Angle toward the mark
@@ -135,7 +139,7 @@ class RacingAnalyzer {
                 timestamp: new Date().toISOString()
             };
         } catch (error) {
-            this.app.error('Racing analysis failed:', error);
+            this.app.error(`Racing analysis failed: ${error.message}`);
             return this._fallbackResult();
         }
     }
@@ -281,16 +285,10 @@ class RacingAnalyzer {
 
     _extractWeatherSummary(weatherData, env) {
         const pressureHpa = env.outside?.pressure ? env.outside.pressure / 100 : null;
-        const trend = weatherData?.assessment?.pressure?.trend || null;
-        const forecast = weatherData?.forecast?.shortTerm || null;
 
         return {
             pressureHpa: pressureHpa ? Math.round(pressureHpa) : null,
-            trend,
-            forecast,
-            beaufort: weatherData?.assessment?.beaufort?.force ?? null,
-            windStrength: weatherData?.assessment?.windStrength ?? null,
-            squallRisk: weatherData?.assessment?.squallRisk ?? null
+            forecast: weatherData?.forecast?.hours6 || null
         };
     }
 
@@ -305,10 +303,11 @@ class RacingAnalyzer {
             const adviceSummary = expertAdvice.length > 0
                 ? expertAdvice.map(a => a.message).join('; ')
                 : (isFrench ? 'Aucun conseil spécifique' : 'No specific advice');
+            const maxWind = Math.round(weather?.forecast?.windSpeedMax) || null;
             const weatherLabel = weather
                 ? (isFrench
-                    ? `Pression ${weather.pressureHpa ?? '?'} hPa${weather.trend ? ', tendance ' + weather.trend : ''}${weather.squallRisk === 'high' ? ', risque grains' : ''}`
-                    : `Pressure ${weather.pressureHpa ?? '?'} hPa${weather.trend ? ', trend ' + weather.trend : ''}${weather.squallRisk === 'high' ? ', squall risk' : ''}`)
+                    ? `Pression ${weather.pressureHpa ?? '?'} hPa${maxWind ? `, vent maximal prévu sur 6 h ${maxWind} nœuds` : ''}`
+                    : `Pressure ${weather.pressureHpa ?? '?'} hPa${maxWind ? `, strongest wind forecast over 6 h ${maxWind} knots` : ''}`)
                 : '';
 
             const prompt = isFrench
@@ -327,7 +326,7 @@ class RacingAnalyzer {
                   `Tactical notes: ${adviceSummary}.\n` +
                   `Be direct and actionable.`;
 
-            const result = await this.llm.generateDualOutput(prompt, { temperature: 0.35, maxTokens: 150 });
+            const result = await this.llm.generateDualOutput(prompt, { temperature: 0.35 });
             return result;
         } catch (error) {
             this.app.debug('Racing LLM advice failed:', error.message);
@@ -375,6 +374,19 @@ class RacingAnalyzer {
             speechText: isFrench
                 ? 'Mode régate actif. Aucun waypoint de course défini.'
                 : 'Racing mode active. No race waypoint defined.',
+            timestamp: new Date().toISOString()
+        };
+    }
+
+    _missingDataResult(waypoint) {
+        const message = this.cm.t('racing.missing_data');
+        return {
+            waypoint,
+            status: 'missing_data',
+            message,
+            expertAdvice: [],
+            analysis: null,
+            speechText: message,
             timestamp: new Date().toISOString()
         };
     }

@@ -25,7 +25,7 @@ This guide covers the complete installation of Ocearo Core and its dependencies.
 ### Optional (for full functionality)
 
 - **Ollama** — AI-written messages
-- **Kokoro**, **Piper** or **eSpeak** — text-to-speech (Kokoro is the default, see the [README](../../README.md#voice-and-ai-optional))
+- **Kokoro**, **Piper** or **eSpeak** — text-to-speech (Kokoro is the default, see the [README](../README.md#voice-and-ai-optional))
 - **Audio output device** — to hear the announcements
 - **p7zip-full** — to extract the SHOM bathymetry archives
 
@@ -33,7 +33,14 @@ This guide covers the complete installation of Ocearo Core and its dependencies.
 
 ## Installation
 
-Ocearo Core is not yet published on npm or in the Signal K Appstore: install it from a clone.
+From the Signal K Admin UI, **Appstore → Available**, install `ocearo-core`. Or by hand:
+
+```bash
+cd ~/.signalk
+npm install ocearo-core
+```
+
+From source:
 
 ```bash
 git clone https://github.com/laborima/ocearo-core.git ~/ocearo-core
@@ -285,7 +292,7 @@ chmod -R 755 ~/ocearo-core/plugin
 
 Ocearo Core integrates well with OpenPlotter:
 
-1. Install from a clone (see [Installation](#installation))
+1. Install the plugin (see [Installation](#installation))
 2. Configure audio output in OpenPlotter settings
 3. Set up autostart for Ollama service
 
@@ -305,4 +312,4 @@ After installation:
 
 1. [Configure the plugin](CONFIGURATION.md)
 2. [Understand the architecture](ARCHITECTURE.md)
-3. [Test the features](../README.md#examples)
+3. [Try the HTTP API](../README.md#http-api)

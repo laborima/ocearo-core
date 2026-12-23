@@ -52,3 +52,21 @@ test('a model down at startup is picked up once Ollama answers', async () => {
     await m._refreshing;
     assert.strictEqual(m.isConnected(), true);
 });
+
+test('AI turned off: never contacted; a stopped Ollama is woken and used', async () => {
+    const LLM = require('../src/llm');
+    const assertions = require('node:assert');
+    const quiet = { debug() {}, error() {} };
+    const off = new LLM(quiet, { llm: { enabled: false } }, { language: 'en' });
+    off.testConnection = async () => { throw new Error('contacted'); };
+    assertions.strictEqual(off.isConnected(), false);
+    await assertions.rejects(off.generateCompletion('hello'), /not available/);
+
+    const asleep = new LLM(quiet, {}, { language: 'en' });
+    asleep._lastConnectionCheck = Date.now();     // "not connected", just checked
+    asleep._ensureOllamaRunning = async () => true;
+    let checked = 0;
+    asleep.testConnection = async () => { checked++; return { connected: false }; };
+    await assertions.rejects(asleep.generateCompletion('hello'), /not available/);
+    assertions.strictEqual(checked, 1);
+});

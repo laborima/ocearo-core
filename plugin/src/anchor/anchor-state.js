@@ -16,17 +16,23 @@ const STATES = {
     RAISING: 'raising'
 };
 
+/** @returns {boolean} true for a position with usable coordinates */
+const isPosition = (position) => Number.isFinite(position?.latitude) && Number.isFinite(position?.longitude);
+
 class AnchorState {
     /**
      * @param {object} app  Signal K app object
+     * @param {number} [defaultRadius]  alarm radius until the crew chooses one, metres
      */
-    constructor(app) {
+    constructor(app, defaultRadius = 30) {
         this.app = app;
+        this._defaultRadius = Number.isFinite(defaultRadius) && defaultRadius > 0 ? defaultRadius : 30;
         this._stateFilePath = path.join(app.getDataDirPath(), 'ocearo-anchor-state.json');
         this._state = {
             state: STATES.RAISED,
             position: null,       // { latitude, longitude } — anchor drop position
-            maxRadius: 30,        // metres — alarm radius
+            maxRadius: this._defaultRadius, // metres — alarm radius
+            radiusChosen: false,  // true once the crew set the radius themselves
             rodeLength: null,     // metres — chain/rope paid out
             anchorDepth: null,    // metres — water depth at drop point
             droppedAt: null,      // ISO timestamp
@@ -42,13 +48,31 @@ class AnchorState {
         try {
             if (fs.existsSync(this._stateFilePath)) {
                 const raw = fs.readFileSync(this._stateFilePath, 'utf8');
-                const saved = JSON.parse(raw);
-                Object.assign(this._state, saved);
+                Object.assign(this._state, this._validated(JSON.parse(raw)));
                 this.app.debug(`Anchor state loaded: ${this._state.state}`);
             }
         } catch (err) {
-            this.app.warn(`Could not load anchor state: ${err.message}`);
+            this.app.error(`Could not load anchor state: ${err.message}`);
         }
+    }
+
+    /**
+     * Only what can be trusted from a saved file: an unknown state, a radius
+     * that is not a number or a position without coordinates would leave the
+     * alarm silent.
+     */
+    _validated(saved) {
+        const out = { ...(saved && typeof saved === 'object' ? saved : {}) };
+        if (!Object.values(STATES).includes(out.state)) delete out.state;
+        if (!isPosition(out.position)) out.position = null;
+        if (!(Number.isFinite(out.maxRadius) && out.maxRadius > 0)) delete out.maxRadius;
+        const deployed = out.state === STATES.DROPPED || out.state === STATES.DROPPING;
+        if (!deployed && !out.radiusChosen) delete out.maxRadius;
+        if (deployed && !out.position) {
+            this.app.error('Saved anchor state has no position: the drag alarm is not armed');
+            out.state = STATES.RAISED;
+        }
+        return out;
     }
 
     /**
@@ -63,7 +87,7 @@ class AnchorState {
             fs.writeFileSync(tmp, JSON.stringify(this._state, null, 2), 'utf8');
             fs.renameSync(tmp, this._stateFilePath);
         } catch (err) {
-            this.app.warn(`Could not save anchor state: ${err.message}`);
+            this.app.error(`Could not save anchor state: ${err.message}`);
             try { fs.unlinkSync(tmp); } catch { /* ignore cleanup failure */ }
         }
     }
@@ -178,6 +202,7 @@ class AnchorState {
      */
     setRadius(radiusMetres) {
         this._state.maxRadius = radiusMetres;
+        this._state.radiusChosen = true;
         this.save();
     }
 
@@ -212,5 +237,6 @@ class AnchorState {
 }
 
 AnchorState.STATES = STATES;
+AnchorState.isPosition = isPosition;
 
 module.exports = AnchorState;

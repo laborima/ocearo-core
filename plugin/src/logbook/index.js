@@ -230,7 +230,7 @@ class LogbookManager {
                     entry.vesselContext = vesselContext;
                 }
             } catch (error) {
-                this.app.warn('Could not add vessel context to analysis entry:', error);
+                this.app.warn(`Could not add vessel context to analysis entry: ${error.message}`);
             }
         }
 
@@ -327,21 +327,21 @@ class LogbookManager {
                 this.app.getSelfPath('navigation.headingTrue')
             ]);
 
-            if (sog?.value !== undefined || stw?.value !== undefined) {
+            if (Number.isFinite(sog?.value) || Number.isFinite(stw?.value)) {
                 context.speed = {};
-                if (sog?.value !== undefined) {
+                if (Number.isFinite(sog?.value)) {
                     context.speed.sog = parseFloat((sog.value * 1.94384).toFixed(1)); // m/s to knots
                 }
-                if (stw?.value !== undefined) {
+                if (Number.isFinite(stw?.value)) {
                     context.speed.stw = parseFloat((stw.value * 1.94384).toFixed(1)); // m/s to knots
                 }
             }
 
-            if (cog?.value !== undefined) {
+            if (Number.isFinite(cog?.value)) {
                 context.course = Math.round(cog.value * 180 / Math.PI);
             }
 
-            if (heading?.value !== undefined) {
+            if (Number.isFinite(heading?.value)) {
                 context.heading = Math.round(heading.value * 180 / Math.PI);
             }
 
@@ -370,16 +370,16 @@ class LogbookManager {
                     apparent: true
                 };
                 // Compass direction from heading + apparent angle when possible
-                if (headingForWind?.value !== undefined && windAngleApp?.value !== undefined) {
+                if (Number.isFinite(headingForWind?.value) && Number.isFinite(windAngleApp?.value)) {
                     const dir = (headingForWind.value + windAngleApp.value) * 180 / Math.PI;
                     context.wind.direction = Math.round(((dir % 360) + 360) % 360);
                 }
-            } else if (trueSpeed !== undefined || windDirTrue?.value !== undefined) {
+            } else if (Number.isFinite(trueSpeed) || Number.isFinite(windDirTrue?.value)) {
                 context.wind = {};
-                if (trueSpeed !== undefined) {
+                if (Number.isFinite(trueSpeed)) {
                     context.wind.speed = parseFloat((trueSpeed * 1.94384).toFixed(1)); // m/s to knots
                 }
-                if (windDirTrue?.value !== undefined) {
+                if (Number.isFinite(windDirTrue?.value)) {
                     context.wind.direction = Math.round(windDirTrue.value * 180 / Math.PI);
                 }
             }
@@ -417,7 +417,7 @@ class LogbookManager {
             this._vesselContextCachedAt = Date.now();
             return context;
         } catch (error) {
-            this.app.warn('Error collecting vessel context:', error);
+            this.app.warn(`Error collecting vessel context: ${error.message}`);
             return {};
         }
     }

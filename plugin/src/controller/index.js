@@ -65,6 +65,9 @@ const REPEAT_RATE_DEG_PER_S = 10;
 /** Floor on the repeat interval, so the 1° buttons stay responsive. */
 const MIN_REPEAT_INTERVAL_MS = 250;
 
+/** How long a command may stay unanswered before the next one is allowed. */
+const COMMAND_TIMEOUT_MS = 5000;
+
 /**
  * Proportional steering: tick rate, and the slew rate at full stick and 100 %
  * sensitivity. The rate has to be in the same league as holding a heading button,
@@ -124,7 +127,8 @@ class ControllerManager {
         this._rudderTimer = null;
         this._rudderAccumulator = 0;
         /** Guards against piling up PUTs when the pilot answers slowly. */
-        this._commandInFlight = false;
+        this._commandInFlight = null;
+        this._commandTimeoutMs = COMMAND_TIMEOUT_MS;
 
         this._sources = {};
         this._byButton = new Map();
@@ -554,7 +558,8 @@ class ControllerManager {
      */
     _dispatch(action) {
         if (action === 'engage') return this._send(action, () => this.commander.engage());
-        if (action === 'disengage') return this._send(action, () => this.commander.disengage());
+        // Whatever is still outstanding: giving the helm back never waits
+        if (action === 'disengage') return this._send(action, () => this.commander.disengage(), { force: true });
 
         const degrees = STEP_DEGREES[action];
         if (degrees === undefined) return undefined;
@@ -578,11 +583,23 @@ class ControllerManager {
             return null;
         }
 
-        this._commandInFlight = true;
+        // Identifies this command: one that was overtaken must not release the
+        // command sent after it
+        const command = Symbol(action);
+        this._commandInFlight = command;
         this._lastAction = action;
         this._lastActionAt = new Date().toISOString();
 
-        return run()
+        // A pilot that never answers must not block every later command
+        let timer;
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(
+                () => reject(new Error('No answer from the autopilot')),
+                this._commandTimeoutMs
+            );
+        });
+
+        return Promise.race([run(), timeout])
             .then(() => {
                 this._lastError = null;
                 this.app.debug(`Controller: ${action} accepted by the autopilot`);
@@ -592,7 +609,8 @@ class ControllerManager {
                 this.app.debug(`Controller: ${action} failed — ${err.message}`);
             })
             .finally(() => {
-                this._commandInFlight = false;
+                clearTimeout(timer);
+                if (this._commandInFlight === command) this._commandInFlight = null;
             });
     }
 

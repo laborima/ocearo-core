@@ -6,7 +6,7 @@
  * mode management, failure prediction, and AI-powered logbook integration.
  * Acts as the core of the AI Copilot.
  */
-const { textUtils } = require('../common');
+const { textUtils, finiteOrNull, normaliseDestination } = require('../common');
 const AlertAnalyzer = require('../analyses/alert');
 const MeteoAnalyzer = require('../analyses/meteo');
 const SailCourseAnalyzer = require('../analyses/sailcourse');
@@ -18,6 +18,30 @@ const RacingAnalyzer = require('../analyses/racing');
 const AnchorPlugin = require('../anchor/anchor-plugin');
 const ModeManager = require('./mode-manager');
 const AisTrafficGate = require('../analyses/ais-traffic');
+
+/** Below these depths the crew is warned, then alarmed (metres, below the keel when known). */
+const DEPTH_WARN_M = 3.0;
+const DEPTH_ALARM_M = 2.5;
+/** The depth must rise this much above a threshold before its alert ends (swell). */
+const DEPTH_HYSTERESIS_M = 0.3;
+
+/** Least time between two weather announcements, and between two weather log entries. */
+const WEATHER_REPEAT_MS = 30 * 60 * 1000;
+
+/** Signal K notification states → voice priorities. */
+const VOICE_PRIORITY = { emergency: 'critical', alarm: 'high' };
+
+/**
+ * One run at a time: an LLM generation may outlast the period of the timer
+ * that started it. A call made meanwhile gets the run in progress.
+ */
+const oneAtATime = (run) => {
+    let running = null;
+    return () => {
+        running ??= Promise.resolve(run()).finally(() => { running = null; });
+        return running;
+    };
+};
 
 class OrchestratorBrain {
     constructor(app, config, components) {
@@ -37,8 +61,13 @@ class OrchestratorBrain {
         this.logbookManager = components.logbookManager;
 
         // Anchor plugin
-        this.anchorPlugin = new AnchorPlugin(app, 'ocearo-core', config);
-        this.anchorPlugin.onModeChange(mode => this.updateMode(mode));
+        this.anchorPlugin = new AnchorPlugin(app, 'ocearo-core', config, this.cm);
+        this.anchorPlugin.onModeChange(mode => {
+            const motoring = mode === 'sailing' && this._engineRunning(this.signalkProvider.getVesselData());
+            this.updateMode(motoring ? 'motoring' : mode);
+        });
+        // The crew said "anchored" before a position was known
+        this._anchorToArm = false;
 
         // Startup mode, automatic departure and per-mode alert gating. With
         // autoMode disabled, the configured mode is used as before.
@@ -48,6 +77,7 @@ class OrchestratorBrain {
         // Analysis modules — pass ConfigManager to all analyzers
         this.alertAnalyzer = new AlertAnalyzer(app, config, this.llm, this.memoryManager, this.cm);
         this.alertAnalyzer.getMode = () => this.state.mode;
+        this.llm.getMode = () => this.state.mode;
         this.meteoAnalyzer = new MeteoAnalyzer(app, config, this.llm, 
             this.weatherProvider, this.tidesProvider, this.cm);
         this.sailCourseAnalyzer = new SailCourseAnalyzer(app, config, this.llm, this.cm);
@@ -73,6 +103,16 @@ class OrchestratorBrain {
             racingAdvice: (config.schedules?.racingAdviceMinutes || 10) * 60 * 1000
         };
         
+        for (const task of ['checkAIS', 'updateWeather', 'analyzeSailing', 'checkFailures', 'checkDepthSafety']) {
+            this[task] = oneAtATime(this[task].bind(this));
+        }
+        // Alerts being processed, by notification path
+        this._alertsInProgress = new Set();
+
+        // Weather the crew was last told about, and last logged
+        this._announcedWeather = { assessment: null, at: 0 };
+        this._loggedWeather = { signature: null, at: 0 };
+
         // Timers
         this.timers = {};
 
@@ -120,7 +160,7 @@ class OrchestratorBrain {
 
     /**
      * Monitor depth and raise warnings/alarms with TTS guidance.
-     * Warn < 3.0 m, Alarm < 2.5 m (below keel when available, else transducer).
+     * Uses the depth below the keel when available, else below the transducer.
      */
     async checkDepthSafety() {
         if (!this.state.started) return;
@@ -136,8 +176,8 @@ class OrchestratorBrain {
                 return;
             }
 
-            const warnThreshold = 3.0;
-            const alarmThreshold = 2.5;
+            const warnThreshold = finiteOrNull(this.config.alerts?.depthWarn) ?? DEPTH_WARN_M;
+            const alarmThreshold = finiteOrNull(this.config.alerts?.depthAlarm) ?? DEPTH_ALARM_M;
 
             const policy = this.modeManager.alertPolicy(this.state.mode);
             if (policy.depth === 'off') {
@@ -149,41 +189,24 @@ class OrchestratorBrain {
                 await this._checkAnchoredDepth(value, warnThreshold, alarmThreshold);
                 return;
             }
+            const previous = this.state.depthAlertLevel;
             let level = null;
-            if (value < alarmThreshold) {
+            if (value < alarmThreshold + (previous === 'alarm' ? DEPTH_HYSTERESIS_M : 0)) {
                 level = 'alarm';
-            } else if (value < warnThreshold) {
+            } else if (value < warnThreshold + (previous !== null ? DEPTH_HYSTERESIS_M : 0)) {
                 level = 'warn';
             }
 
-            if (level !== this.state.depthAlertLevel && level !== null) {
-                const message = level === 'alarm'
-                    ? `Alerte profondeur ${value.toFixed(1)} mètres. Remonte la dérive et sors de la zone.`
-                    : `Profondeur faible ${value.toFixed(1)} mètres. Prépare à remonter la dérive et à quitter la zone.`;
-
-                // Emit a local notification for downstream processors
-                this.signalkProvider.writePath(
-                    `notifications.${this.config.pluginId || 'ocearo-core'}.depth`,
-                    {
-                        state: level,
-                        message,
-                        method: ['visual', 'sound'],
-                        timestamp: new Date().toISOString(),
-                        value
-                    }
-                );
-
-                // Speak guidance immediately
-                this.voice.announce(message, level === 'alarm' ? 'high' : 'normal', { safety: true });
+            if (level === null) {
+                this._clearDepthNotification();
+            } else if (level !== previous) {
+                const message = this.cm.t(`depth.${level}`, { depth: value.toFixed(1) });
+                this._writeDepthNotification(level, message, value);
+                // Said when it gets worse; coming back up from an alarm is no news
+                if (previous !== 'alarm') {
+                    this.voice.announce(message, level === 'alarm' ? 'critical' : 'high', { safety: true });
+                }
             }
-
-            // Clear previous alert if depth is back above warning threshold
-            if (level === null && this.state.depthAlertLevel !== null) {
-                const path = `notifications.${this.config.pluginId || 'ocearo-core'}.depth`;
-                this.signalkProvider.writePath(path, null);
-            }
-
-            this.state.depthAlertLevel = level;
         } catch (error) {
             this.app.debug('Depth safety check error:', error.message);
         }
@@ -223,7 +246,7 @@ class OrchestratorBrain {
         if (!flags.alarm && value < alarmThreshold) {
             const message = this.cm.t('anchor.depthAlarm', { depth: value.toFixed(1) });
             this._writeDepthNotification('alarm', message, value);
-            this.voice.announce(message, 'high', { safety: true });
+            this.voice.announce(message, 'critical', { safety: true });
             anchorState.setDepthAlerts({ ...flags, warn: true, alarm: true });
             return;
         }
@@ -256,6 +279,10 @@ class OrchestratorBrain {
     checkModeTransition() {
         if (!this.state.started || !this.autoMode) return;
         try {
+            if (this._anchorToArm && this.anchorPlugin.dropHere()) {
+                this._anchorToArm = false;
+                this.voice.announce(this.cm.t('anchor.armed'), 'high', { safety: true });
+            }
             const vesselData = this.signalkProvider.getVesselData();
             const next = this.modeManager.observe({
                 sogMs: vesselData?.navigation?.speedOverGround,
@@ -353,11 +380,7 @@ class OrchestratorBrain {
         // Stop anchor plugin
         this.anchorPlugin.stop();
 
-        // Persist memory
-        await this.memoryManager.persistData();
-        
-        // Save brain state to logbook before shutdown
-        await this._storeLogbookMemory();
+        // The memory is persisted by the MemoryManager's own stop()
 
         // Log shutdown to logbook
         await this.logSystemEvent('shutdown', {
@@ -516,8 +539,9 @@ class OrchestratorBrain {
             if (startupConfig.includeSailRecommendations !== false && vesselData.speed > 0.5) {
                 try {
                     const windData = {
-                        speed: vesselData.wind?.speed || 0,
-                        direction: vesselData.wind?.direction || 0
+                        speed: vesselData.wind?.speed ?? 0,
+                        direction: vesselData.wind?.direction,
+                        gustSpeed: vesselData.wind?.gust
                     };
                     analysisResults.sailRecommendations = await this.sailSettingsAnalyzer.analyzeSailSettings(
                         vesselData, windData, context
@@ -574,7 +598,7 @@ class OrchestratorBrain {
                 const since = new Date(Date.now() - 6 * 3600 * 1000).toISOString();
                 const recent = await this.logbookManager.store.listResources({ startDate: since });
                 recentStartupLogged = Object.values(recent)
-                    .some(meta => (meta.title || '').toLowerCase().startsWith('startup'));
+                    .some(meta => /^(startup|briefing)/i.test(meta.title || ''));
             } catch { /* index unavailable → log normally */ }
 
             if (!recentStartupLogged) {
@@ -593,7 +617,7 @@ class OrchestratorBrain {
             this.app.debug('Comprehensive startup analysis completed');
             
         } catch (error) {
-            this.app.error('Startup analysis encountered error:', error);
+            this.app.error(`Startup analysis encountered error: ${error.message}`);
         }
     }
 
@@ -652,51 +676,39 @@ class OrchestratorBrain {
 
             this.state.lastFailureCheck = result;
 
-            if (result.status === 'at_risk') {
-                // Speak expert advice
-                // This runs every 60s for as long as the condition holds, so a
-                // battery sitting just under its threshold at the dock used to
-                // re-announce itself every single minute. Debounce on the message
-                // itself, like the sail advice already does.
-                if (result.expertAdvice && result.expertAdvice.length > 0) {
-                    const criticalAdvice = result.expertAdvice.filter(a => a.priority === 'critical');
-                    const adviceToSpeak = criticalAdvice.length > 0 ? criticalAdvice : [result.expertAdvice[0]];
+            // This runs every minute for as long as the problem holds: only a
+            // new situation (or its half-hourly reminder) is said and recorded
+            if (result.status !== 'at_risk' || !result.isNew) return;
 
-                    for (const advice of adviceToSpeak) {
-                        if (this._shouldSpeak(`failure.advice.${advice.priority}`, advice.message)) {
-                            this.voice.speak(advice.message, { priority: advice.priority });
-                        }
-                    }
+            const critical = result.expertAdvice.filter(a => a.priority === 'critical');
+            for (const advice of critical.length > 0 ? critical : result.expertAdvice.slice(0, 1)) {
+                this.voice.speak(advice.message, { priority: advice.priority });
+            }
+
+            const summary = result.expertAdvice.map(a => a.message).join(' ');
+            this.memoryManager.addAlert({
+                type: 'system_failure_risk',
+                category: 'maintenance',
+                message: summary,
+                severity: critical.length > 0 ? 'alarm' : 'warn',
+                issues: result.issues,
+                warnings: result.warnings,
+                timestamp: new Date().toISOString()
+            });
+            await this.logAnalysisToLogbook('maintenance', {
+                summary,
+                confidence: 0.9,
+                issues: result.issues,
+                warnings: result.warnings
+            });
+
+            // The LLM's explanation comes after: it takes a minute on the Pi,
+            // and nobody needs it alongside
+            if (this.isUnderway() && this.state.dnd === 'off') {
+                result.analysis = await this.failurePredictor.explain(vesselData, result);
+                if (result.analysis?.speech && this.state.started) {
+                    this.voice.speak(result.analysis.speech, { priority: 'normal' });
                 }
-
-                // Try LLM-enriched analysis
-                if (result.analysis && result.analysis.speech
-                    && this._shouldSpeak('failure.analysis', result.analysis.speech)) {
-                    this.voice.speak(result.analysis.speech, { priority: 'high' });
-                }
-
-                // Log failure risks to logbook: once per situation (this check
-                // runs every minute), with the advice itself as the text
-                const situation = [...result.issues, ...(result.warnings || [])].map(i => `${i.system}:${i.type}`).sort().join(',');
-                if (situation !== this._failureLogKey || Date.now() - (this._failureLogAt || 0) > 30 * 60 * 1000) {
-                    this._failureLogKey = situation;
-                    this._failureLogAt = Date.now();
-                    await this.logAnalysisToLogbook('maintenance', {
-                        summary: (result.expertAdvice || []).map(a => a.message).join(' ') || 'System failure risk',
-                        confidence: 0.9,
-                        issues: result.issues,
-                        warnings: result.warnings
-                    });
-                }
-
-                // Store in memory
-                this.memoryManager.addAlert({
-                    type: 'system_failure_risk',
-                    category: 'maintenance',
-                    issues: result.issues,
-                    warnings: result.warnings,
-                    timestamp: new Date().toISOString()
-                });
             }
         } catch (error) {
             this.app.debug('Failure check error:', error.message);
@@ -725,7 +737,7 @@ class OrchestratorBrain {
             // Alongside or at anchor, boats passing close by are normal: keep the
             // counts for the status, announce nothing.
             if (!this.modeManager.alertPolicy(this.state.mode).collision) {
-                this.aisAnalyzer.cleanup();
+                this.aisAnalyzer.resetAnnouncements();
                 this.aisTraffic.reset();      // leaving port: no busy waters left over from before
                 return;
             }
@@ -760,22 +772,9 @@ class OrchestratorBrain {
                     this.voice.speak(speech, { priority: 'critical' });
                 }
 
-                // LLM-enriched advice, only for a danger that is being announced
-                const announcedKeys = new Set(gate.alerts.map(a => a.mmsi || a.target));
-                const dangerTargets = result.targets.filter(t => t.risk === 'danger' && announcedKeys.has(t.mmsi || t.name));
-                if (dangerTargets.length > 0) {
-                    try {
-                        const llmAnalysis = await this.llm.analyzeCollisionRisk(dangerTargets, {
-                            speed: this._extractSOG(vesselData),
-                            heading: this._extractCOG(vesselData)
-                        });
-                        if (llmAnalysis) {
-                            this.voice.speak(llmAnalysis, { priority: 'critical' });
-                        }
-                    } catch (error) {
-                        this.app.debug('LLM AIS analysis skipped:', error.message);
-                    }
-                }
+                // No LLM here: its answer would come a minute later, about a
+                // situation that has changed, and hold up the next checks. The
+                // announcement above already carries the COLREGS advice.
 
                 // Log collision risks to logbook — at most one entry per target
                 // per cooldown window, and only the ones announced.
@@ -803,6 +802,8 @@ class OrchestratorBrain {
                 this.memoryManager.addAlert({
                     type: 'ais_collision_risk',
                     category: 'safety',
+                    message: gate.alerts.map(a => a.message).join(' '),
+                    severity: hasDanger ? 'alarm' : 'warn',
                     targets: gate.alerts.map(a => a.target),
                     dangerCount: result.dangerCount,
                     timestamp: new Date().toISOString()
@@ -817,21 +818,6 @@ class OrchestratorBrain {
         }
     }
 
-    /**
-     * Extract SOG in knots from raw vessel data.
-     */
-    _extractSOG(vesselData) {
-        const sog = vesselData?.navigation?.speedOverGround;
-        return typeof sog === 'number' ? sog * 1.94384 : null;
-    }
-
-    /**
-     * Extract COG in degrees from raw vessel data.
-     */
-    _extractCOG(vesselData) {
-        const cog = vesselData?.navigation?.courseOverGroundTrue;
-        return typeof cog === 'number' ? cog * (180 / Math.PI) : null;
-    }
 
     /**
      * Check for and process alerts
@@ -844,36 +830,46 @@ class OrchestratorBrain {
             const vesselData = await this.signalkProvider.getVesselData();
             const context = this._enrichedContext();
 
-            // Process each notification
-            for (const notification of notifications) {
-                try {
-                    const result = await this.alertAnalyzer.processAlert(
-                        notification,
-                        vesselData,
-                        context
-                    );
-
-                    if (result && result.shouldSpeak) {
-                        this.voice.announce(result.speech, result.priority, { safety: true });
-                    }
-
-                    // Critical alerts go to the logbook (processAlert has
-                    // already recorded every alert in the memory)
-                    if (result && (result.severity === 'alarm' || result.severity === 'emergency')) {
-                        await this.logAnalysisToLogbook('alert', result);
-                    }
-                } catch (error) {
-                    this.app.debug('Failed to process individual alert, continuing:', error.message);
-                }
-            }
-
-            // Update alert count
             this.state.alertsActive = notifications.filter(n =>
                 n.state === 'alarm' || n.state === 'emergency'
             ).length;
 
+            // Side by side: a minor alert the LLM is rewording must not hold
+            // up an alarm, now or at the next check
+            await Promise.all(notifications.map(n => this._processNotification(n, vesselData, context)));
+
         } catch (error) {
             this.app.debug('Alert check encountered error, will retry later:', error.message);
+        }
+    }
+
+    async _processNotification(notification, vesselData, context) {
+        const { path } = notification;
+        if (this._alertsInProgress.has(path)) {
+            const urgent = notification.state === 'alarm' || notification.state === 'emergency';
+            if (!urgent) return;
+        }
+        this._alertsInProgress.add(path);
+        try {
+            const result = await this.alertAnalyzer.processAlert(notification, vesselData, context);
+            if (!result) return;
+
+            if (result.shouldSpeak) {
+                this.voice.announce(result.speech, VOICE_PRIORITY[result.severity] || 'normal', { safety: true });
+            }
+
+            // Critical alerts go to the logbook (processAlert has already
+            // recorded every alert in the memory), not each of their reminders
+            if (VOICE_PRIORITY[result.severity]) {
+                const key = `alert:${path}:${result.severity}`;
+                if (this._shouldSpeak(key, key, WEATHER_REPEAT_MS)) {
+                    await this.logAnalysisToLogbook('alert', result);
+                }
+            }
+        } catch (error) {
+            this.app.debug('Failed to process individual alert, continuing:', error.message);
+        } finally {
+            this._alertsInProgress.delete(path);
         }
     }
 
@@ -898,23 +894,20 @@ class OrchestratorBrain {
             );
 
             this.state.lastWeatherAnalysis = analysis;
+            if (!analysis.assessment) return;
 
             // Check for significant changes
             if (this.shouldAnnounceWeather(analysis)) {
                 this.voice.speak(analysis.analysis?.speech || analysis.speech);
             }
 
-            // Store significant weather events
-            if (analysis.assessment.alerts.length > 0) {
+            // Record significant weather, once
+            if (this.shouldLogWeatherAnalysis(analysis)) {
                 this.memoryManager.addNavigationEntry({
                     type: 'weather_change',
                     data: analysis.assessment,
                     timestamp: new Date().toISOString()
                 });
-            }
-
-            // Log significant weather analysis to logbook
-            if (this.shouldLogWeatherAnalysis(analysis)) {
                 await this.logAnalysisToLogbook('weather', analysis);
             }
 
@@ -983,23 +976,17 @@ class OrchestratorBrain {
             const nav = vesselData.navigation || {};
             const env = vesselData.environment || {};
             
-            const speed = nav.speedOverGround !== undefined 
-                ? (nav.speedOverGround * 1.94384).toFixed(1) 
-                : null;
-            const course = nav.courseOverGroundTrue !== undefined 
-                ? Math.round(nav.courseOverGroundTrue * 180 / Math.PI) 
-                : null;
-            const depth = env.depth?.belowKeel !== undefined 
-                ? env.depth.belowKeel.toFixed(1) 
-                : null;
-            
-            let message;
-            if (speed !== null && course !== null && depth !== null) {
-                const ktsLabel = this.cm.t('units.knots_abbr');
-                message = `SOG ${speed} ${ktsLabel}, COG ${course}°, ${depth}m`;
-            } else {
-                message = this.cm.t('general.no_data');
-            }
+            const known = (value, format) => (finiteOrNull(value) === null ? null : format(value));
+            const speed = known(nav.speedOverGround, v => (v * 1.94384).toFixed(1));
+            const course = known(nav.courseOverGroundTrue, v => Math.round(v * 180 / Math.PI));
+            const depth = known(env.depth?.belowKeel ?? env.depth?.belowTransducer, v => v.toFixed(1));
+
+            // What is known is said, whatever is missing
+            const message = [
+                speed !== null && `SOG ${speed} ${this.cm.t('units.knots_abbr')}`,
+                course !== null && `COG ${course}°`,
+                depth !== null && `${depth}m`
+            ].filter(Boolean).join(', ') || this.cm.t('general.no_data');
             
             // Speak the navigation point if configured
             if (this.config.schedules?.speakNavPoint !== false) {
@@ -1027,11 +1014,11 @@ class OrchestratorBrain {
 
     /**
      * Create hourly logbook entry
-     * Automatically records vessel state to the logbook every hour
+     * Automatically records vessel state to the logbook every hour, also in
+     * do-not-disturb: the logbook makes no noise
      */
     async createHourlyLogbookEntry() {
         if (!this.state.started) return;
-        if (this.state.dnd !== 'off') return;
         
         try {
             const vesselData = await this.signalkProvider.getVesselData();
@@ -1149,13 +1136,19 @@ class OrchestratorBrain {
                 gustSpeed: vesselData.wind?.gust
             };
             
+            // A dangerous heel or storm conditions are said at once, before
+            // the analyses below spend a minute with the LLM
+            const urgent = this.sailSettingsAnalyzer.urgentMessage(vesselData, windData);
+            if (urgent && this._shouldSpeak('sail.urgent', urgent)) {
+                this.voice.speak(urgent, { priority: 'critical' });
+            }
+
             // Course analysis if destination set
-            // Tactical course options need the wind's direction and our heading
-            if (context.destination?.waypoint && Number.isFinite(windData.direction) && Number.isFinite(vesselData.heading)) {
-                const targetBearing = this.calculateBearing(
-                    vesselData.position,
-                    context.destination.waypoint
-                );
+            // Tactical course options need the wind's direction, our heading and position
+            const destination = this._destination(context);
+            const position = normaliseDestination(vesselData.position);
+            if (destination && position && Number.isFinite(windData.direction) && Number.isFinite(vesselData.heading)) {
+                const targetBearing = this.calculateBearing(position, destination);
                 
                 courseAnalysis = await this.sailCourseAnalyzer.analyzeCourse(
                     vesselData,
@@ -1183,14 +1176,14 @@ class OrchestratorBrain {
                 context
             );
             
-            // Announce critical adjustments
-            const criticalAdjustments = settingsAnalysis.adjustments.filter(
-                adj => adj.priority === 'high'
+            // Announce important adjustments
+            const important = settingsAnalysis.adjustments.filter(
+                adj => adj.priority === 'high' || adj.priority === 'critical'
             );
             
-            if (criticalAdjustments.length > 0) {
+            if (important.length > 0) {
                 const settingsMessage = settingsAnalysis.analysis?.speech || settingsAnalysis.analysis ||
-                    criticalAdjustments.map(adj => adj.action).join('. ');
+                    this.sailSettingsAnalyzer.getFallbackMessage(settingsAnalysis.conditions, important);
                 if (this._shouldSpeak('sail.settings', settingsMessage)) {
                     this.voice.speak(settingsMessage);
                     // Log sail setting recommendations only when actually announced
@@ -1205,7 +1198,7 @@ class OrchestratorBrain {
             };
             
         } catch (error) {
-            this.app.error('Sail analysis failed:', error);
+            this.app.error(`Sail analysis failed: ${error.message}`);
         }
     }
 
@@ -1235,9 +1228,12 @@ class OrchestratorBrain {
                     return weatherAnalysis;
                 }
                 case 'sail': {
+                    // Alongside nothing is analysed: an old result would pass
+                    // for the current one
+                    const before = this.state.lastSailAnalysis;
                     await this.analyzeSailing();
                     
-                    const sailResult = this.state.lastSailAnalysis;
+                    const sailResult = this.state.lastSailAnalysis === before ? null : this.state.lastSailAnalysis;
 
                     // Log manual sail analysis
                     if (sailResult) {
@@ -1250,8 +1246,8 @@ class OrchestratorBrain {
 
                     if (!sailResult) {
                         const fallback = {
-                            analysis: this.cm.t('general.analysis_failed') || 'Sail analysis could not be completed. Check wind data and vessel mode.',
-                            speech: this.cm.t('general.analysis_failed') || 'Sail analysis could not be completed.',
+                            analysis: this.cm.t('general.analysis_failed'),
+                            speech: this.cm.t('general.analysis_failed'),
                             timestamp: new Date().toISOString(),
                             settings: { adjustments: [] },
                             course: null
@@ -1269,7 +1265,7 @@ class OrchestratorBrain {
                     return sailResult;
                 }
                 case 'alerts': {
-                    const alerts = this.memoryManager.getRecentAlerts(1);
+                    const alerts = this.memoryManager.getRecentAlerts(60);
                     const summary = this.alertAnalyzer.getAlertSummary(alerts);
                     this.voice.speak(summary, { priority: 'high' });
                     
@@ -1309,11 +1305,21 @@ class OrchestratorBrain {
                     return racingResult;
                 }
                 case 'route': {
-                    const weatherData = this.state.lastWeatherAnalysis?.data || await this.weatherProvider.getWeatherData();
-                    const routeAnalysis = await this.routePlanner.planRoute(vesselData, weatherData, context);
+                    const position = normaliseDestination(vesselData.position);
+                    const weatherData = position && this.weatherProvider
+                        ? await this.weatherProvider.getWeatherData(position).catch(() => null)
+                        : null;
+                    const routeAnalysis = await this.routePlanner.planRoute(vesselData, weatherData, {
+                        ...context,
+                        destination: this._destination(context)
+                    });
                     
                     if (routeAnalysis.status === 'planned') {
-                        const message = routeAnalysis.analysis?.speech || `Route to destination planned. Distance: ${routeAnalysis.distanceNM} nautical miles, Bearing: ${routeAnalysis.bearing} degrees, ETA: ${routeAnalysis.etaHours} hours.`;
+                        const message = routeAnalysis.analysis?.speech || this.cm.t('route.planned', {
+                            distance: routeAnalysis.distanceNM,
+                            bearing: routeAnalysis.bearing,
+                            hours: routeAnalysis.etaHours
+                        });
                         this.voice.speak(message, { priority: 'high' });
                         
                         await this.logAnalysisToLogbook('navigation', {
@@ -1447,12 +1453,15 @@ class OrchestratorBrain {
             this.modeManager.setMode(mode, source);
             return;
         }
+        this._anchorToArm = false;
 
         if (source === 'user' && this.autoMode) {
             const anchorState = this.anchorPlugin.anchorState;
             if (mode === 'anchored' && !anchorState.isMonitoring()) {
                 if (!this.anchorPlugin.dropHere()) {
-                    this.app.debug('Anchored without a position: drag alarm not armed');
+                    // Armed by checkModeTransition as soon as a position comes
+                    this._anchorToArm = true;
+                    this.voice.announce(this.cm.t('anchor.notArmed'), 'high', { safety: true });
                 }
             } else if (previousMode === 'anchored' && mode !== 'anchored' && anchorState.isMonitoring()) {
                 this.anchorPlugin.raiseHere();
@@ -1587,7 +1596,7 @@ class OrchestratorBrain {
         
         if (result.adjustments) {
             recommendations.push(...result.adjustments
-                .filter(adj => adj.priority === 'high')
+                .filter(adj => adj.priority === 'high' || adj.priority === 'critical')
                 .map(adj => adj.action)
             );
         }
@@ -1651,77 +1660,71 @@ class OrchestratorBrain {
     /**
      * Check if weather analysis should be logged
      */
-    shouldLogWeatherAnalysis(analysis) {
-        // Log if there are alerts
-        if (analysis.assessment.alerts && analysis.assessment.alerts.length > 0) return true;
-        
-        // Log if significant trend changes
-        if (analysis.assessment.trend?.overall === 'deteriorating') return true;
-        if (analysis.assessment.trend?.overall === 'improving' && 
-            this.state.lastWeatherAnalysis?.assessment.trend?.overall === 'deteriorating') return true;
-        
-        // Log if wind strength changed significantly
-        if (this.state.lastWeatherAnalysis && 
-            analysis.assessment.windStrength !== this.state.lastWeatherAnalysis.assessment.windStrength) return true;
-        
-        return false;
+    shouldLogWeatherAnalysis(analysis, now = Date.now()) {
+        const { alerts = [], trend, windStrength } = analysis.assessment;
+        const deteriorating = trend?.overall === 'deteriorating';
+        const signature = [
+            windStrength,
+            deteriorating ? 'deteriorating' : 'steady',
+            ...alerts.map(alert => alert.type).sort()
+        ].join('|');
+        const last = this._loggedWeather;
+
+        const eventful = alerts.length > 0 || deteriorating;
+        const changed = last.signature === null ? eventful : signature !== last.signature;
+        // More alerts than last time go in at once; the rest waits its turn, so
+        // a wind on the edge between two strengths does not fill the logbook
+        const worse = alerts.length > (last.alerts || 0);
+        if (!changed || !(worse || now - last.at >= WEATHER_REPEAT_MS)) return false;
+
+        this._loggedWeather = { signature, alerts: alerts.length, at: now };
+        return true;
     }
 
 
     /**
-     * Check if weather should be announced.
-     * Enhanced with Beaufort force changes and pressure trend awareness.
+     * Is this weather worth interrupting the crew for? The first analysis is,
+     * then only what got worse since the last announcement, at most every half
+     * hour. Weather that improves becomes the new reference in silence.
      */
-    shouldAnnounceWeather(analysis) {
-        // Always announce on first analysis
-        if (!this.state.lastWeatherAnalysis) return true;
-        
-        const prev = this.state.lastWeatherAnalysis;
-        const prevAssessment = prev.assessment || {};
-        const currAssessment = analysis.assessment || {};
-        
-        // Beaufort force changed
-        if (currAssessment.beaufort?.force !== prevAssessment.beaufort?.force) return true;
-        
-        // Wind strength category changed
-        if (currAssessment.windStrength !== prevAssessment.windStrength) return true;
-        
-        // Sea state changed
-        if (currAssessment.seaState !== prevAssessment.seaState) return true;
-        
-        // New alerts appeared
-        if ((currAssessment.alerts?.length || 0) > (prevAssessment.alerts?.length || 0)) return true;
-        
-        // Overall trend changed
-        if (currAssessment.trend?.overall !== prevAssessment.trend?.overall) return true;
-        
-        // Pressure trend changed significantly
-        if (currAssessment.pressure?.trend !== prevAssessment.pressure?.trend) {
-            const significantChanges = ['falling_fast', 'rising_fast', 'falling'];
-            if (significantChanges.includes(currAssessment.pressure?.trend)) return true;
+    shouldAnnounceWeather(analysis, now = Date.now()) {
+        const current = analysis.assessment;
+        const { assessment: told, at } = this._announcedWeather;
+        if (told && !this._weatherWorsened(told, current)) {
+            this._announcedWeather = { assessment: current, at };
+            return false;
         }
-        
-        // Squall risk escalated
-        if (currAssessment.squallRisk === 'high' && prevAssessment.squallRisk !== 'high') return true;
-        
-        // Wind-against-tide danger appeared
-        if (currAssessment.windAgainstTide?.danger && !prevAssessment.windAgainstTide?.danger) return true;
-        
-        // Expert advice appeared where there was none
-        if ((currAssessment.expertAdvice?.length || 0) > 0 && 
-            (prevAssessment.expertAdvice?.length || 0) === 0) return true;
-        
-        return false;
+        if (told && now - at < WEATHER_REPEAT_MS) return false;
+        this._announcedWeather = { assessment: current, at: now };
+        return true;
+    }
+
+    _weatherWorsened(before, now) {
+        const force = now.beaufort?.force ?? 0;
+        return (force >= 4 && force > (before.beaufort?.force ?? 0)) ||
+            (now.alerts?.length || 0) > (before.alerts?.length || 0) ||
+            (now.trend?.overall === 'deteriorating' && before.trend?.overall !== 'deteriorating') ||
+            (now.pressure?.trend === 'falling_fast' && before.pressure?.trend !== 'falling_fast') ||
+            (now.squallRisk === 'high' && before.squallRisk !== 'high') ||
+            (!!now.windAgainstTide?.danger && !before.windAgainstTide?.danger);
     }
 
     /**
-     * Gate a spoken recommendation to avoid repeating the same advice every cycle.
-     * Returns true (and records it) only if the message changed for this key, or the
-     * repeat window elapsed since it was last spoken.
-     * @param {string} key       logical channel, e.g. 'sail.course'
-     * @param {string} message   the message about to be spoken
-     * @returns {boolean}
+     * Where the boat is going: the destination given to the plugin, else the
+     * active waypoint of the server's course.
+     * @returns {{name: string|null, latitude: number, longitude: number}|null}
      */
+    _destination(context) {
+        const given = normaliseDestination(context?.destination);
+        if (given) return given;
+        try {
+            const course = this.signalkProvider.getCourseData?.();
+            return normaliseDestination(course?.nextPoint) || normaliseDestination(course);
+        } catch {
+            return null;
+        }
+    }
+
     /**
      * Is the vessel under way?
      *
@@ -1740,13 +1743,22 @@ class OrchestratorBrain {
         }
     }
 
-    _shouldSpeak(key, message) {
+    /**
+     * Gate a spoken recommendation to avoid repeating the same advice every cycle.
+     * Returns true (and records it) only if the message changed for this key, or the
+     * repeat window elapsed since it was last spoken.
+     * @param {string} key       logical channel, e.g. 'sail.course'
+     * @param {string} message   the message about to be spoken
+     * @param {number} [repeatMs] repeat window
+     * @returns {boolean}
+     */
+    _shouldSpeak(key, message, repeatMs = this._announceRepeatMs) {
         const signature = String(message || '').toLowerCase().replace(/\s+/g, ' ').trim();
         if (!signature) return false;
 
         const now = Date.now();
         const last = this._spokenLog.get(key);
-        if (last && last.signature === signature && (now - last.ts) < this._announceRepeatMs) {
+        if (last && last.signature === signature && (now - last.ts) < repeatMs) {
             return false;
         }
         this._spokenLog.set(key, { signature, ts: now });
@@ -1769,9 +1781,6 @@ class OrchestratorBrain {
         return (bearing + 360) % 360;
     }
 
-    /**
-     * Get system status including AIS, pressure and anchor data.
-     */
     /**
      * Set do-not-disturb mode ('off' | 'safety' | 'all').
      * While active, scheduled LLM analyses are skipped and voice output is
@@ -1807,6 +1816,9 @@ class OrchestratorBrain {
         return { mode: this.state.dnd, until: this.state.dndUntil };
     }
 
+    /**
+     * Get system status including AIS, pressure and anchor data.
+     */
     getSystemStatus() {
         const weatherAssessment = this.state.lastWeatherAnalysis?.assessment;
         return {
@@ -1827,9 +1839,7 @@ class OrchestratorBrain {
             anchor: {
                 state: this.anchorPlugin.getState(),
                 currentRadius: this.anchorPlugin.getCurrentRadius(),
-                dragging: this.anchorPlugin.isDropped() &&
-                    this.anchorPlugin.getCurrentRadius() !== null &&
-                    this.anchorPlugin.getCurrentRadius() > 0
+                dragging: this.anchorPlugin.anchorAlarm.isDragging()
             },
             weather: weatherAssessment ? {
                 beaufort: weatherAssessment.beaufort?.force,
@@ -1898,10 +1908,10 @@ class OrchestratorBrain {
             
             for (const tankType of tankTypes) {
                 try {
-                    const tankData = this.signalkProvider._getSelfPath(`tanks.${tankType}`);
+                    const tankData = this.signalkProvider._getSelfBranch(`tanks.${tankType}`);
                     if (tankData && typeof tankData === 'object') {
                         for (const [tankId, data] of Object.entries(tankData)) {
-                            if (data && data.currentLevel !== undefined) {
+                            if (Number.isFinite(data?.currentLevel)) {
                                 const level = Math.round(data.currentLevel * 100);
                                 const capacity = data.capacity || null;
                                 tanks[`${tankType}_${tankId}`] = {
@@ -1945,11 +1955,12 @@ class OrchestratorBrain {
                         const current = v(batteryData.current);
                         const capacity = v(batteryData.capacity?.stateOfCharge);
                         
-                        if (voltage !== undefined || capacity !== undefined) {
+                        const known = (x, factor, scale) => (Number.isFinite(x) ? Math.round(x * factor) / scale : null);
+                        if (Number.isFinite(voltage) || Number.isFinite(capacity)) {
                             batteries[batteryId] = {
-                                voltage: voltage ? Math.round(voltage * 10) / 10 : null,
-                                current: current ? Math.round(current * 10) / 10 : null,
-                                capacity: capacity ? Math.round(capacity * 100) : null,
+                                voltage: known(voltage, 10, 10),
+                                current: known(current, 10, 10),
+                                capacity: known(capacity, 100, 1),
                                 status: this.getBatteryStatus(voltage, capacity)
                             };
                         }
@@ -1968,14 +1979,14 @@ class OrchestratorBrain {
      * Determine battery status based on voltage and capacity
      */
     getBatteryStatus(voltage, capacity) {
-        if (capacity !== undefined) {
+        if (Number.isFinite(capacity)) {
             if (capacity < 0.2) return 'critical';
             if (capacity < 0.5) return 'low';
             if (capacity < 0.8) return 'medium';
             return 'good';
         }
         
-        if (voltage !== undefined) {
+        if (Number.isFinite(voltage)) {
             // Rough estimation for 12V system
             if (voltage < 11.8) return 'critical';
             if (voltage < 12.2) return 'low';
@@ -2104,7 +2115,6 @@ class OrchestratorBrain {
                 const prompt = this.buildLogbookAnalysisPrompt(entries, stats, vesselData, context);
                 try {
                     aiAnalysis = await this.llm.generateCompletion(prompt, {
-                        maxTokens: 500,
                         temperature: 0.7
                     });
                 } catch (error) {
@@ -2168,15 +2178,22 @@ class OrchestratorBrain {
             };
 
         } catch (error) {
-            this.app.error('Error analyzing logbook entries:', error);
+            this.app.error(`Error analyzing logbook entries: ${error.message}`);
             throw error;
         }
     }
 
+    /** Entries oldest first (the logbook lists the newest first) */
+    _chronological(entries) {
+        const time = entry => Date.parse(entry.datetime || entry.date || entry.timestamp) || 0;
+        return [...entries].sort((a, b) => time(a) - time(b));
+    }
+
     /**
-     * Calculate statistics from logbook entries
+     * Calculate statistics from logbook entries, in any order
      */
-    calculateLogbookStatistics(entries) {
+    calculateLogbookStatistics(unordered) {
+        const entries = this._chronological(unordered || []);
         const stats = {
             totalDistance: 0,
             averageSpeed: 0,
@@ -2188,10 +2205,11 @@ class OrchestratorBrain {
             }
         };
 
-        if (!entries || entries.length === 0) {
+        if (entries.length === 0) {
             return stats;
         }
 
+        let previousLog = null;
         let totalSpeed = 0;
         let speedCount = 0;
         let totalWind = 0;
@@ -2200,11 +2218,12 @@ class OrchestratorBrain {
         let lastEngineHours = null;
 
         for (const entry of entries) {
-            // Distance (log)
-            if (entry.log && typeof entry.log === 'number') {
-                if (entry.log > stats.totalDistance) {
-                    stats.totalDistance = entry.log;
+            // Distance covered: what the log gained (a reset log starts again)
+            if (Number.isFinite(entry.log)) {
+                if (previousLog !== null && entry.log > previousLog) {
+                    stats.totalDistance += entry.log - previousLog;
                 }
+                previousLog = entry.log;
             }
 
             // Speed
@@ -2249,7 +2268,7 @@ class OrchestratorBrain {
 
         // Engine hours delta
         if (firstEngineHours !== null && lastEngineHours !== null) {
-            stats.engineHours = lastEngineHours - firstEngineHours;
+            stats.engineHours = Math.max(0, lastEngineHours - firstEngineHours);
         }
 
         // Entry frequency (entries per day)
@@ -2269,7 +2288,7 @@ class OrchestratorBrain {
      * Build a prompt for LLM to analyze logbook entries
      */
     buildLogbookAnalysisPrompt(entries, stats, vesselData, context) {
-        const recentEntries = entries.slice(-5).map(entry => ({
+        const recentEntries = this._chronological(entries).slice(-5).map(entry => ({
             datetime: entry.datetime || entry.date,
             position: entry.position,
             speed: entry.speed?.sog,
@@ -2291,29 +2310,15 @@ class OrchestratorBrain {
 
     /**
      * Load persistent context from logbook on startup.
-     * Reads the most recent brain_memory entry to restore state.
      */
     async _loadLogbookMemory() {
         try {
             if (!this.logbookManager) return;
 
-            const entries = await this.logbookManager.getAnalysisEntries();
-            if (!entries || entries.length === 0) {
+            const entries = this._chronological(await this.logbookManager.getAnalysisEntries() || []);
+            if (entries.length === 0) {
                 this.app.debug('No logbook entries to load memory from');
                 return;
-            }
-
-            // Find the most recent brain_memory entry
-            const memoryEntries = entries.filter(e =>
-                e.entryType === 'brain_memory' || e.systemEvent === true
-            );
-
-            if (memoryEntries.length > 0) {
-                const latest = memoryEntries[memoryEntries.length - 1];
-                if (latest.brainState) {
-                    this.logbookMemory = { ...this.logbookMemory, ...latest.brainState };
-                    this.app.debug('Brain memory restored from logbook');
-                }
             }
 
             // Extract performance baseline from recent entries
@@ -2343,42 +2348,6 @@ class OrchestratorBrain {
 
         } catch (error) {
             this.app.debug('Failed to load logbook memory, starting fresh:', error.message);
-        }
-    }
-
-    /**
-     * Store brain state to logbook for persistence across restarts.
-     */
-    async _storeLogbookMemory() {
-        try {
-            if (!this.logbookManager) return;
-
-            const brainState = {
-                lastWeatherBaseline: this.state.lastWeatherAnalysis?.assessment ? {
-                    beaufort: this.state.lastWeatherAnalysis.assessment.beaufort?.force,
-                    windStrength: this.state.lastWeatherAnalysis.assessment.windStrength,
-                    pressure: this.state.lastWeatherAnalysis.assessment.pressure,
-                    trend: this.state.lastWeatherAnalysis.assessment.trend?.overall
-                } : null,
-                performanceBaseline: this.logbookMemory.performanceBaseline,
-                keelPosition: this.logbookMemory.keelPosition,
-                mode: this.state.mode,
-                aisTargetsInRange: this.state.aisTargetsInRange,
-                savedAt: new Date().toISOString()
-            };
-
-            await this.logbookManager.logAnalysis('brain_memory', {
-                summary: 'Brain state checkpoint',
-                confidence: 1.0,
-                systemEvent: true,
-                entryType: 'brain_memory',
-                brainState
-            });
-
-            this.app.debug('Brain memory stored to logbook');
-
-        } catch (error) {
-            this.app.debug('Failed to store brain memory:', error.message);
         }
     }
 
@@ -2484,14 +2453,14 @@ class OrchestratorBrain {
 
         // Destination / ETA
         let destination = null;
-        const dest = context.destination?.waypoint;
+        const dest = this._destination(context);
         if (dest && vesselData.position) {
             const distanceNM = this._haversineNM(vesselData.position, dest);
             const bearing = Math.round(this.calculateBearing(vesselData.position, dest));
             const sog = vesselData.speed || 0;
             const etaHours = distanceNM > 0 && sog > 0.5 ? distanceNM / sog : null;
             destination = {
-                name: dest.name || context.destination.name || null,
+                name: dest.name,
                 distanceNM: Math.round(distanceNM * 10) / 10,
                 bearing,
                 etaHours: etaHours != null ? Math.round(etaHours * 10) / 10 : null
@@ -2499,13 +2468,14 @@ class OrchestratorBrain {
         }
 
         const cur = weatherData?.current || {};
+        const windDirection = finiteOrNull(vesselData.wind?.direction) ?? finiteOrNull(cur.windDirection);
         return {
             mode: this.state.mode,
             vessel: { speed: vesselData.speed, heading: vesselData.heading, depth: vesselData.depth },
             wind: {
                 speed: vesselData.wind?.speed ?? cur.windSpeed ?? null,
-                cardinal: textUtils.bearingToCardinal(vesselData.wind?.direction ?? cur.windDirection ?? 0),
-                gust: cur.gustSpeed ?? null
+                cardinal: windDirection === null ? null : textUtils.bearingToCardinal(windDirection),
+                gust: vesselData.wind?.gust ?? cur.windGust ?? null
             },
             weather: assessment ? {
                 beaufortForce: assessment.beaufort?.force,

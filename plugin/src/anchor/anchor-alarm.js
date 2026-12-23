@@ -9,8 +9,11 @@
  * Notification paths used:
  *   notifications.navigation.anchor.drag      — drag alarm (emergency)
  *   notifications.navigation.anchor.watch     — approaching limit (warn)
+ *   notifications.navigation.anchor.positionLost — no GPS position, watch blind (alarm)
  *   notifications.navigation.anchor.modeChange — mode changed while anchored (warn)
  */
+
+const { isPosition } = require('./anchor-state');
 
 /** Earth radius in metres for Haversine */
 const EARTH_RADIUS_M = 6371000;
@@ -29,16 +32,44 @@ const TRACK_MAX_POINTS = 720;
 const TRACK_MIN_MOVE_M = 1.5;
 const TRACK_MIN_INTERVAL_MS = 20000;
 
+/**
+ * A single GPS glitch must not wake the crew: the boat has to stay on the other
+ * side of the limit for this many positions, or this long when they come slowly.
+ */
+const CONFIRM_SAMPLES = 3;
+const CONFIRM_MS = 10000;
+
+/** Without a position for this long, the drag alarm is blind and says so. */
+const POSITION_LOST_MS = 60000;
+const WATCHDOG_INTERVAL_MS = 5000;
+
+const PATHS = {
+    drag: 'notifications.navigation.anchor.drag',
+    watch: 'notifications.navigation.anchor.watch',
+    positionLost: 'notifications.navigation.anchor.positionLost',
+    modeChange: 'notifications.navigation.anchor.modeChange'
+};
+
 class AnchorAlarm {
     /**
      * @param {object}      app         Signal K app object
      * @param {AnchorState} anchorState shared state machine
      * @param {string}      pluginId
+     * @param {object}      [options]
+     * @param {number}      [options.watchRadiusPercent]      early warning, % of the radius
+     * @param {number}      [options.positionUpdateInterval]  position period, ms
+     * @param {function}    [options.t]  (key, vars) => message in the crew's language
      */
-    constructor(app, anchorState, pluginId) {
+    constructor(app, anchorState, pluginId, options = {}) {
         this.app = app;
         this.anchorState = anchorState;
         this.pluginId = pluginId;
+
+        const percent = Number(options.watchRadiusPercent);
+        this._watchRatio = percent > 0 && percent < 100 ? percent / 100 : 0.8;
+        const interval = Number(options.positionUpdateInterval);
+        this._period = interval >= 500 ? interval : 2000;
+        this._t = options.t || (key => key);
 
         /** Last computed distance vessel → anchor (metres) */
         this.currentRadius = null;
@@ -48,6 +79,16 @@ class AnchorAlarm {
 
         /** Whether a watch notification is currently active */
         this._watchActive = false;
+
+        /** Whether the "no position" notification is currently active */
+        this._positionLost = false;
+
+        /** Positions in a row that contradict the current alarm state */
+        this._contrary = { count: 0, since: 0 };
+
+        this._lastPositionAt = 0;
+        this._watchdog = null;
+        this._pollOnly = false;
 
         /**
          * Bounded swing track: [{ latitude, longitude, t, r }] oldest first.
@@ -65,31 +106,36 @@ class AnchorAlarm {
     // ─────────────────────────────────────────────────────────────────────────
 
     /**
-     * Start position monitoring.
+     * Start position monitoring. Does nothing when it already runs.
      */
     start() {
+        if (this._watchdog) return;
+
+        this._lastPositionAt = Date.now();
+        this._watchdog = setInterval(() => this._checkPositionFeed(), WATCHDOG_INTERVAL_MS);
+        this._watchdog.unref?.();
+
         const manager = this._findSubscriptionManager();
+        this._pollOnly = !manager;
         if (!manager) {
-            this.app.warn('AnchorAlarm: no subscription manager found, running in poll-only mode');
+            this.app.error('AnchorAlarm: no subscription manager found, reading the position periodically');
             return;
         }
 
         const subscription = {
             context: 'vessels.self',
-            subscribe: [{ path: 'navigation.position', period: 2000 }]
+            subscribe: [{ path: 'navigation.position', period: this._period }]
         };
 
         const unsubscribes = [];
         manager.subscribe(
             subscription,
             unsubscribes,
-            err => { if (err) this.app.error('AnchorAlarm subscription error:', err); },
+            err => { if (err) this.app.error(`AnchorAlarm subscription error: ${err.message || err}`); },
             delta => this._handlePositionDelta(delta)
         );
 
-        if (unsubscribes.length > 0) {
-            this._unsubscribe = unsubscribes[0];
-        }
+        this._unsubscribe = () => unsubscribes.forEach(fn => fn());
 
         this.app.debug('AnchorAlarm started');
     }
@@ -98,6 +144,9 @@ class AnchorAlarm {
      * Stop monitoring and clear any active notifications.
      */
     stop() {
+        clearInterval(this._watchdog);
+        this._watchdog = null;
+        this._contrary = { count: 0, since: 0 };
         if (this._unsubscribe) {
             try { this._unsubscribe(); } catch (e) { /* ignore */ }
             this._unsubscribe = null;
@@ -109,6 +158,30 @@ class AnchorAlarm {
     // ─────────────────────────────────────────────────────────────────────────
     // Position processing
     // ─────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Runs beside the position subscription: a GPS that stops sending is the
+     * one failure the subscription itself can never report.
+     */
+    _checkPositionFeed() {
+        if (!this.anchorState.isMonitoring()) return;
+
+        if (this._pollOnly) {
+            const node = this.app.getSelfPath?.('navigation.position');
+            const at = Date.parse(node?.timestamp);
+            if (node?.value && !(Date.now() - at > POSITION_LOST_MS)) this._evaluate(node.value);
+        }
+
+        const silence = Date.now() - this._lastPositionAt;
+        if (silence >= POSITION_LOST_MS && !this._positionLost) {
+            this._positionLost = true;
+            this._notify(PATHS.positionLost, {
+                message: this._t('anchor.positionLost', { seconds: Math.round(silence / 1000) }),
+                method: ['sound', 'visual'],
+                state: 'alarm'
+            });
+        }
+    }
 
     /**
      * Process an incoming position delta.
@@ -134,24 +207,43 @@ class AnchorAlarm {
      */
     _evaluate(vesselPos) {
         const anchorPos = this.anchorState.position;
-        if (!anchorPos) return;
+        // An invalid position says nothing about where the boat is: it neither
+        // raises nor clears an alarm, and the watchdog sees it as silence
+        if (!isPosition(anchorPos) || !isPosition(vesselPos)) return;
+
+        const now = Date.now();
+        this._lastPositionAt = now;
+        if (this._positionLost) {
+            this._positionLost = false;
+            this._notify(PATHS.positionLost, null);
+        }
 
         const distance = this._haversine(anchorPos, vesselPos);
         this.currentRadius = distance;
         this._recordTrackPoint(vesselPos, distance);
 
         const maxRadius = this.anchorState.maxRadius;
-        const watchRadius = maxRadius * 0.8; // warn at 80 % of limit
+        const watchRadius = maxRadius * this._watchRatio;
+        const outside = distance > maxRadius;
 
-        if (distance > maxRadius) {
+        if (outside === this._dragActive) {
+            this._contrary = { count: 0, since: 0 };
+        } else {
+            if (this._contrary.count === 0) this._contrary.since = now;
+            this._contrary.count += 1;
+        }
+        const confirmed = this._contrary.count >= CONFIRM_SAMPLES ||
+            (this._contrary.count > 1 && now - this._contrary.since >= CONFIRM_MS);
+        const dragging = confirmed ? outside : this._dragActive;
+        if (confirmed) this._contrary = { count: 0, since: 0 };
+
+        if (dragging) {
             this._emitDragAlarm(distance, maxRadius);
             this._clearWatchNotification();
-        } else if (distance > watchRadius) {
-            this._emitWatchNotification(distance, maxRadius);
-            this._clearDragAlarm();
         } else {
             this._clearDragAlarm();
-            this._clearWatchNotification();
+            if (distance > watchRadius) this._emitWatchNotification(distance, maxRadius);
+            else this._clearWatchNotification();
         }
 
         // Always publish current radius to SK data model
@@ -167,23 +259,13 @@ class AnchorAlarm {
      * state = 'emergency' → cannot be silenced per Notifications API spec.
      */
     _emitDragAlarm(distance, maxRadius) {
-        const drift = Math.round(distance - maxRadius);
-        this.app.handleMessage(this.pluginId, {
-            updates: [{
-                values: [{
-                    path: 'notifications.navigation.anchor.drag',
-                    value: {
-                        message: `Anchor dragging! Drift ${Math.round(distance)}m (limit ${maxRadius}m, +${drift}m)`,
-                        method: ['sound', 'visual'],
-                        state: 'emergency'
-                    }
-                }]
-            }]
+        this._notify(PATHS.drag, {
+            message: this._t('anchor.dragging', { distance: Math.round(distance), limit: Math.round(maxRadius) }),
+            method: ['sound', 'visual'],
+            state: 'emergency'
         });
         this._dragActive = true;
-        if (this.app.debug) {
-            this.app.debug(`Anchor drag alarm: ${Math.round(distance)}m > ${maxRadius}m`);
-        }
+        this.app.debug(`Anchor drag alarm: ${Math.round(distance)}m > ${maxRadius}m`);
     }
 
     /**
@@ -191,17 +273,10 @@ class AnchorAlarm {
      * state = 'warn' → can be silenced.
      */
     _emitWatchNotification(distance, maxRadius) {
-        this.app.handleMessage(this.pluginId, {
-            updates: [{
-                values: [{
-                    path: 'notifications.navigation.anchor.watch',
-                    value: {
-                        message: `Approaching anchor limit: ${Math.round(distance)}m of ${maxRadius}m`,
-                        method: ['visual'],
-                        state: 'warn'
-                    }
-                }]
-            }]
+        this._notify(PATHS.watch, {
+            message: this._t('anchor.nearLimit', { distance: Math.round(distance), limit: Math.round(maxRadius) }),
+            method: ['visual'],
+            state: 'warn'
         });
         this._watchActive = true;
     }
@@ -212,17 +287,10 @@ class AnchorAlarm {
      * @param {string} newMode
      */
     emitModeChangeWarning(newMode) {
-        this.app.handleMessage(this.pluginId, {
-            updates: [{
-                values: [{
-                    path: 'notifications.navigation.anchor.modeChange',
-                    value: {
-                        message: `Mode changed to '${newMode}' but anchor is still deployed — monitoring continues`,
-                        method: ['visual'],
-                        state: 'warn'
-                    }
-                }]
-            }]
+        this._notify(PATHS.modeChange, {
+            message: this._t('anchor.stillDeployed'),
+            method: ['visual'],
+            state: 'warn'
         });
         this.app.debug(`Anchor mode-change warning emitted (new mode: ${newMode})`);
     }
@@ -232,15 +300,17 @@ class AnchorAlarm {
      */
     _clearDragAlarm() {
         if (!this._dragActive) return;
-        this.app.handleMessage(this.pluginId, {
-            updates: [{
-                values: [{
-                    path: 'notifications.navigation.anchor.drag',
-                    value: null
-                }]
-            }]
-        });
+        this._notify(PATHS.drag, null);
         this._dragActive = false;
+    }
+
+    _notify(path, value) {
+        this.app.handleMessage(this.pluginId, { updates: [{ values: [{ path, value }] }] });
+    }
+
+    /** @returns {boolean} true while the drag alarm is on */
+    isDragging() {
+        return this._dragActive && this.anchorState.isMonitoring();
     }
 
     /**
@@ -248,14 +318,7 @@ class AnchorAlarm {
      */
     _clearWatchNotification() {
         if (!this._watchActive) return;
-        this.app.handleMessage(this.pluginId, {
-            updates: [{
-                values: [{
-                    path: 'notifications.navigation.anchor.watch',
-                    value: null
-                }]
-            }]
-        });
+        this._notify(PATHS.watch, null);
         this._watchActive = false;
     }
 
@@ -265,16 +328,9 @@ class AnchorAlarm {
     _clearAllNotifications() {
         this._clearDragAlarm();
         this._clearWatchNotification();
-
-        // Also clear mode-change warning
-        this.app.handleMessage(this.pluginId, {
-            updates: [{
-                values: [{
-                    path: 'notifications.navigation.anchor.modeChange',
-                    value: null
-                }]
-            }]
-        });
+        if (this._positionLost) this._notify(PATHS.positionLost, null);
+        this._positionLost = false;
+        this._notify(PATHS.modeChange, null);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -426,10 +482,11 @@ class AnchorAlarm {
     /**
      * Drop the swing track. Called when the anchor is dropped or raised — a
      * track from the previous anchorage would otherwise be drawn around the
-     * new one, several miles off.
+     * new one, several miles off, and so would its distance to the anchor.
      */
     clearTrack() {
         this._track = [];
+        this.currentRadius = null;
     }
 }
 

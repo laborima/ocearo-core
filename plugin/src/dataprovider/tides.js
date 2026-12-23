@@ -75,7 +75,7 @@ class TidesDataProvider {
             this._cache = { data, ts: now };
             return data;
         } catch (error) {
-            this.app.error('Failed to fetch tide data:', error);
+            this.app.error(`Failed to fetch tide data: ${error.message}`);
             return null;
         }
     }
@@ -121,7 +121,7 @@ class TidesDataProvider {
             const highTime = this._parseTime(data.timeHigh);
             if (highTime) {
                 const entry = { type: 'High', time: highTime, height: data.heightHigh };
-                result.next.high = entry;
+                if (highTime > now) result.next.high = entry;
                 result.extremes.push(entry);
             }
         }
@@ -130,16 +130,17 @@ class TidesDataProvider {
             const lowTime = this._parseTime(data.timeLow);
             if (lowTime) {
                 const entry = { type: 'Low', time: lowTime, height: data.heightLow };
-                result.next.low = entry;
+                if (lowTime > now) result.next.low = entry;
                 result.extremes.push(entry);
             }
         }
 
         result.extremes.sort((a, b) => a.time - b.time);
 
-        if (result.next.high && result.next.low) {
-            result.current.tendency = result.next.high.time < result.next.low.time ? 'rising' : 'falling';
-        }
+        // The water goes towards the next extreme. One already past says
+        // nothing: just after high water the low is the only one ahead.
+        const ahead = result.extremes.find(extreme => extreme.time > now);
+        if (ahead) result.current.tendency = ahead.type === 'High' ? 'rising' : 'falling';
 
         if (result.current.height === null && result.extremes.length >= 2) {
             result.current.height = this._estimateHeight(result.extremes, now);

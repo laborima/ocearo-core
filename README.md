@@ -85,9 +85,17 @@ Proxies to [`@meri-imperiumi/signalk-logbook`](https://www.npmjs.com/package/@me
 - **Signal K Server** 2.x (tested with 2.33) on **Node.js ≥ 20**.
 - Optional: [Ollama](https://ollama.com) for AI-written messages, a TTS engine for the voice (see below), `p7zip-full` for the SHOM archives (`sudo apt install p7zip-full`).
 
-### Install from source
+### Install
 
-Ocearo Core is not yet in the Signal K Appstore. Install it into the server from a clone:
+In the Signal K Admin UI: **Appstore → Available**, look for `ocearo-core`, install and restart the server. Or by hand:
+
+```bash
+cd ~/.signalk
+npm install ocearo-core
+sudo systemctl restart signalk
+```
+
+From source, to follow the development:
 
 ```bash
 git clone https://github.com/laborima/ocearo-core.git ~/ocearo-core
@@ -96,7 +104,7 @@ npm install ~/ocearo-core/plugin
 sudo systemctl restart signalk
 ```
 
-Then enable it in **Admin UI → Server → Plugin Config → Océaro Core**. To update: `git -C ~/ocearo-core pull` and restart the server.
+Then enable it in **Admin UI → Server → Plugin Config → Océaro Core**. To update an install from source: `git -C ~/ocearo-core pull` and restart the server.
 
 ### Companion Signal K plugins
 
@@ -132,7 +140,7 @@ Kokoro, with the helper script shipped in this repository:
 sudo mkdir -p /opt/kokoro && sudo chown "$USER" /opt/kokoro
 python3 -m venv /opt/kokoro/venv
 /opt/kokoro/venv/bin/pip install kokoro-onnx soundfile
-cp ~/ocearo-core/scripts/ocearo-tts.py /opt/kokoro/
+cp ~/.signalk/node_modules/ocearo-core/scripts/ocearo-tts.py /opt/kokoro/
 cd /opt/kokoro
 wget https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
 wget https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
@@ -171,6 +179,7 @@ In **Admin UI → Plugin Config → Océaro Core**. The main settings:
 | `ais.maxRange` · `ais.maxTCPA` | `5` NM · `30` min | Targets considered |
 | `ais.announceCooldownMinutes` | `5` | Before a target is announced again at the same urgency |
 | `anchor.defaultRadius` · `watchRadiusPercent` | `30` m · `80` % | Drag alarm and early warning |
+| `alerts.depthWarn` · `depthAlarm` | `3` m · `2.5` m | Shallow water warning and alarm, under way |
 | `bathymetry.enabled` · `autoDownload` · `radiusNm` | `true` · `true` · `30` | SHOM models around the boat (100–150 MB each, downloaded once) |
 | `startupAnalysis.enabled` | `true` | Spoken briefing at start |
 | `schedules.alertCheck` · `sailAnalysis` · `aisCheck` · `weatherUpdate` | `30` · `120` · `15` · `300` s | How often each analysis runs |
@@ -209,7 +218,7 @@ Under `/plugins/ocearo-core/`. Rate-limited per client: 120 requests/min, 10/min
 
 **Reads** standard paths: `navigation.*` (position, SOG/COG, heading, speed through water, attitude, state, log, route and next waypoint), `environment.*` (wind including gusts, depth, current, outside pressure, temperature and humidity, tide), `electrical.batteries.*`, `propulsion.*`, `tanks.*`, the AIS targets in `vessels.*` (position, course, speed, navigation status, ship type, size) and all `notifications.*`.
 
-**Publishes** `navigation.anchor.*` (position, radius, rode) and the notifications `notifications.navigation.anchor.drag` (emergency), `…anchor.watch` (warn), `…anchor.modeChange`, plus its own `notifications.ocearo.*`.
+**Publishes** `navigation.anchor.*` (position, radius, rode) and the notifications `notifications.navigation.anchor.drag` (emergency), `…anchor.watch` (warn), `…anchor.positionLost` (alarm: no GPS position for a minute), `…anchor.modeChange`, plus its own `notifications.ocearo.*`.
 
 ---
 
@@ -243,7 +252,7 @@ plugin/
 └── test/                 node:test suites
 ```
 
-More in [docs/](docs/): [architecture](docs/ARCHITECTURE.md), [configuration](docs/CONFIGURATION.md), [installation](docs/docs/INSTALLATION.md).
+More in [docs/](docs/): [architecture](docs/ARCHITECTURE.md), [configuration](docs/CONFIGURATION.md), [installation](docs/INSTALLATION.md).
 
 ---
 

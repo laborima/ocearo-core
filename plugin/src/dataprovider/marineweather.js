@@ -64,7 +64,7 @@ class MarineWeatherDataProvider {
     async getWeatherData(position) {
         try {
             const current = this._readSensorData();
-            const forecast = await this._fetchForecast(position);
+            const forecast = this._upcoming(await this._fetchForecast(position));
 
             const data = {
                 current: this._mergeCurrent(current, forecast),
@@ -75,7 +75,7 @@ class MarineWeatherDataProvider {
 
             return data;
         } catch (error) {
-            this.app.error('Failed to fetch weather data:', error.message);
+            this.app.error(`Failed to fetch weather data: ${error.message}`);
             return this._fallbackData();
         }
     }
@@ -151,6 +151,26 @@ class MarineWeatherDataProvider {
         // return stale cache if we have one, otherwise null.
         if (now < this._backoffUntil) {
             return this._forecastCache?.data ?? null;
+        }
+
+        // Straight from the server's default weather provider: no HTTP, so
+        // neither its security nor its self-signed certificate stands in the
+        // way. Not through weatherApi.getForecasts(): it loses the position
+        // (server 2.35) and answers for 0°N 0°E.
+        const api = this.app.weatherApi;
+        const provider = api?.weatherProviders?.get?.(api.defaultProviderId);
+        if (typeof provider?.methods?.getForecasts === 'function') {
+            try {
+                const all = await this._withTimeout(provider.methods.getForecasts(position, 'point', { maxCount: 48 }));
+                const raw = (all || []).filter(entry => entry.type === undefined || entry.type === 'point');
+                if (raw.length > 0) {
+                    const data = this._parseForecastResponse(raw);
+                    this._forecastCache = { key, data, ts: Date.now() };
+                    return data;
+                }
+            } catch (error) {
+                this.app.debug(`Weather API (in-process) failed: ${error.message}`);
+            }
         }
 
         if (!this._serverUrl) {
@@ -275,16 +295,32 @@ class MarineWeatherDataProvider {
             entries.push(entry);
         }
 
-        // Chronological, from the current hour: the first entry stands for
-        // "now" when there is no sensor (an API may return the past hour first)
-        const hourAgo = Date.now() - 60 * 60 * 1000;
-        const dated = entries.filter(e => Number.isFinite(Date.parse(e.date)));
-        if (dated.length === entries.length && entries.length > 0) {
+        if (entries.every(e => Number.isFinite(Date.parse(e.date)))) {
             entries.sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
-            const upcoming = entries.filter(e => Date.parse(e.date) >= hourAgo);
-            if (upcoming.length > 0) return upcoming;
         }
         return entries;
+    }
+
+    /**
+     * The forecast from the current hour on: its first entry stands for "now"
+     * when there is no sensor. Checked at every use, not once at download:
+     * offshore, a cached forecast may be hours or days old.
+     * @param {Array|null} entries Chronological hourly entries
+     * @returns {Array|null} null when nothing is left of it
+     */
+    _upcoming(entries) {
+        if (!entries || entries.some(e => !Number.isFinite(Date.parse(e.date)))) return entries;
+        const hourAgo = Date.now() - 60 * 60 * 1000;
+        const upcoming = entries.filter(e => Date.parse(e.date) >= hourAgo);
+        return upcoming.length > 0 ? upcoming : null;
+    }
+
+    _withTimeout(promise) {
+        let timer;
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('timeout')), this.requestTimeout);
+        });
+        return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
     }
 
     /**

@@ -21,6 +21,7 @@ class LLMModule {
         // of tokens thinking before its answer and returns nothing below them.
         this.maxTokensSpeech = config.llm?.maxTokensSpeech || 600;
         this.maxTokensText = config.llm?.maxTokensText || 1500;
+        this.enabled = config.llm?.enabled !== false;
         this._connected = false;
         this._lastConnectionCheck = 0;
         this._connectionCheckInterval = 60000;
@@ -163,6 +164,7 @@ class LLMModule {
      * Use checkConnectionAsync() for a fresh check
      */
     isConnected() {
+        if (!this.enabled) return false;
         // Ollama is often not up yet when the plugin starts (boot, cinema mode):
         // a stale state is refreshed in the background, otherwise one failed
         // check at startup would keep the model unused until the next restart
@@ -178,6 +180,7 @@ class LLMModule {
      * Async connection check with caching
      */
     async checkConnectionAsync() {
+        if (!this.enabled) return false;
         const now = Date.now();
         if (now - this._lastConnectionCheck < this._connectionCheckInterval) {
             return this._connected;
@@ -233,14 +236,15 @@ class LLMModule {
             throw new Error('Invalid prompt: Prompt must be a non-empty string');
         }
 
-        if (this._circuitOpen()) {
+        if (!this.enabled || this._circuitOpen()) {
             throw new Error('LLM service not available');
         }
 
         if (!await this.checkConnectionAsync()) {
             // Ollama is stopped while idle to keep the Pi cool (ollama-power.service),
             // so a failed check is expected, not fatal — wake it and retry once.
-            if (!await this._ensureOllamaRunning() || !await this.checkConnectionAsync()) {
+            // A real check: checkConnectionAsync() would repeat the failure it remembers.
+            if (!await this._ensureOllamaRunning() || !(await this.testConnection()).connected) {
                 throw new Error('LLM service not available');
             }
         }
@@ -303,7 +307,7 @@ class LLMModule {
     _buildSystemMessage() {
         const lang = this._lang;
         const personality = this.config.personality || 'professional';
-        const mode = this.config.mode || 'sailing';
+        const mode = this.getMode?.() || this.config.mode || 'sailing';
 
         const personalities = {
             jarvis: lang === 'fr'
@@ -381,7 +385,6 @@ class LLMModule {
     buildWeatherPrompt(weatherData, vesselData, context = {}, extra = {}) {
         const current = weatherData.current || {};
         const forecast = weatherData.forecast?.hours6;
-        const cardinal = this._bearingToCardinal(current.windDirection ?? 0);
         const lang = this._lang;
         const assessment = extra.assessment || {};
         const tide = extra.tideData || null;
@@ -392,9 +395,13 @@ class LLMModule {
         const L = [];
 
         // ── Wind, sea, pressure ──
-        let wind = fr
-            ? `Vent ${current.windSpeed ?? '?'} nœuds du ${cardinal} (${current.windDirection ?? '?'} degrés)`
-            : `Wind ${current.windSpeed ?? '?'} knots from ${cardinal} (${current.windDirection ?? '?'} degrees)`;
+        const speed = Number.isFinite(current.windSpeed) ? Math.round(current.windSpeed) : '?';
+        let wind = fr ? `Vent ${speed} nœuds` : `Wind ${speed} knots`;
+        if (Number.isFinite(current.windDirection)) {
+            const cardinal = this._bearingToCardinal(current.windDirection);
+            const degrees = Math.round(current.windDirection);
+            wind += fr ? ` du ${cardinal} (${degrees} degrés)` : ` from ${cardinal} (${degrees} degrees)`;
+        }
         const gust = current.windGust ?? current.gustSpeed;
         if (Number.isFinite(gust)) wind += fr ? `, rafales ${Math.round(gust)} nœuds` : `, gusts ${Math.round(gust)} knots`;
         if (assessment.beaufort?.force != null) wind += fr ? `, force ${assessment.beaufort.force}` : `, force ${assessment.beaufort.force}`;
@@ -526,51 +533,6 @@ class LLMModule {
             : `. Considering the polars, tide, depth and traffic, recommend the sail plan and concrete trim adjustments, then one safety precaution if needed.`;
 
         return L.join('. ') + ask;
-    }
-
-    /**
-     * Build AIS collision analysis prompt.
-     * @param {Array} dangerousTargets AIS targets with collision risk
-     * @param {Object} vesselData Own vessel data
-     * @returns {string} Prompt text
-     */
-    buildAISPrompt(dangerousTargets, vesselData) {
-        const lang = this._lang;
-
-        if (lang === 'fr') {
-            const targets = dangerousTargets.slice(0, 3).map(t =>
-                `${t.name} relèvement ${t.bearing}° à ${t.range} milles, CPA ${t.cpa} milles dans ${t.tcpa} minutes, ` +
-                `RIPAM règle ${t.rule ?? '?'} : nous sommes ${t.role === 'give-way' ? 'non privilégiés' : t.role === 'stand-on' ? 'privilégiés' : 'tenus tous deux de manœuvrer'}`
-            ).join('; ');
-            return `Risque de collision détecté. Navire propre: ${vesselData.speed ?? '?'} nœuds, cap ${vesselData.heading ?? '?'}°. ` +
-                `Cibles: ${targets}. ` +
-                `Les règles de barre ci-dessus sont déjà établies : ne les change pas. Dis en une ou deux phrases quelle cible surveiller en premier et la manœuvre concrète conforme à ces règles.`;
-        }
-
-        const targets = dangerousTargets.slice(0, 3).map(t =>
-            `${t.name} bearing ${t.bearing}° at ${t.range}NM, CPA ${t.cpa}NM in ${t.tcpa}min, ` +
-            `COLREG rule ${t.rule ?? '?'}: we are ${t.role === 'give-way' ? 'the give-way vessel' : t.role === 'stand-on' ? 'the stand-on vessel' : 'both required to alter'}`
-        ).join('; ');
-        return `Collision risk detected. Own vessel: ${vesselData.speed ?? '?'} knots heading ${vesselData.heading ?? '?'}°. ` +
-            `Targets: ${targets}. ` +
-            `The rules above are already established: do not change them. In one or two sentences, say which target to watch first and the concrete manoeuvre consistent with those rules.`;
-    }
-
-    /**
-     * Analyze AIS collision risks with LLM.
-     * @param {Array} dangerousTargets Targets with risk
-     * @param {Object} vesselData Own vessel data
-     * @returns {string} Analysis text for TTS
-     */
-    async analyzeCollisionRisk(dangerousTargets, vesselData) {
-        try {
-            const prompt = this.buildAISPrompt(dangerousTargets, vesselData);
-            const result = await this.generateDualOutput(prompt, { temperature: 0.4 });
-            return result;
-        } catch (error) {
-            this.app.debug('LLM AIS analysis failed:', error.message);
-            return null;
-        }
     }
 
     /**
@@ -805,7 +767,7 @@ class LLMModule {
     getFallbackWeatherMessage(weatherData) {
         return textUtils.formatTextForTTS(
             this.cm.t(Number.isFinite(weatherData.current.waveHeight) ? 'weather.current' : 'weather.current_no_waves', {
-                windSpeed: Math.round(weatherData.current.windSpeed ?? 0),
+                windSpeed: Number.isFinite(weatherData.current.windSpeed) ? Math.round(weatherData.current.windSpeed) : '?',
                 windDir: Number.isFinite(weatherData.current.windDirection)
                     ? this._bearingToCardinal(weatherData.current.windDirection)
                     : this.cm.t('weather.direction_unknown'),
