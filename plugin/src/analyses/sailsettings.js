@@ -12,6 +12,10 @@
  */
 
 
+const { finiteOrNull } = require('../common');
+
+const MIN_GUST_KTS = 15;
+
 class SailSettingsAnalyzer {
     /**
      * @param {object} app    SignalK app object
@@ -65,19 +69,33 @@ class SailSettingsAnalyzer {
                 timestamp: new Date().toISOString()
             };
         } catch (error) {
-            this.app.error('Sail settings analysis failed:', error);
+            this.app.error(`Sail settings analysis failed: ${error.message}`);
             return this.getFallbackAnalysis();
         }
+    }
+
+    /**
+     * What cannot wait for the full analysis (and its LLM text): a dangerous
+     * heel, storm conditions.
+     * @returns {string|null} message for the crew
+     */
+    urgentMessage(vesselData, windData) {
+        const conditions = this.assessConditions(vesselData, windData);
+        const urgent = this.identifyAdjustments(
+            conditions, this.getTrimRecommendations(conditions), this.getSailRecommendations(conditions)
+        ).filter(adjustment => adjustment.priority === 'critical');
+        return urgent.length > 0 ? this.getFallbackMessage(conditions, urgent) : null;
     }
 
     /**
      * Assess current sailing conditions with apparent wind calculation.
      */
     assessConditions(vesselData, windData) {
-        if (!vesselData || !windData || vesselData.heading === undefined || windData.direction === undefined) {
+        if (!Number.isFinite(vesselData?.heading) || !Number.isFinite(windData?.direction)) {
             return {
                 twa: null, pointOfSail: 'unknown', windStrength: 'unknown',
-                heeling: 0, speed: 0, gustFactor: 1
+                // Heeling needs neither the wind nor a heading
+                heeling: finiteOrNull(vesselData?.attitude?.roll) ?? 0, speed: 0, gustFactor: 1
             };
         }
 
@@ -86,7 +104,8 @@ class SailSettingsAnalyzer {
             vesselData.speed || 0, vesselData.heading,
             windData.speed || 0, windData.direction
         );
-        const gustFactor = windData.gustSpeed && windData.speed > 0
+        // A gust only matters once it carries some wind: 3 to 6 knots is no squall
+        const gustFactor = windData.gustSpeed >= MIN_GUST_KTS && windData.speed > 0
             ? windData.gustSpeed / windData.speed : 1;
 
         return {
@@ -342,8 +361,10 @@ class SailSettingsAnalyzer {
         const trueWindY = trueWindSpeed * Math.cos(windDirRad);
         const boatX = boatSpeed * Math.sin(headingRad);
         const boatY = boatSpeed * Math.cos(headingRad);
-        const appWindX = trueWindX - boatX;
-        const appWindY = trueWindY - boatY;
+        // Both wind directions are where the wind comes from: moving forward
+        // adds a wind from ahead
+        const appWindX = trueWindX + boatX;
+        const appWindY = trueWindY + boatY;
         return {
             speed: Math.round(Math.sqrt(appWindX * appWindX + appWindY * appWindY)),
             angle: this.normalizeAngle(Math.atan2(appWindX, appWindY) * 180 / Math.PI - heading)
@@ -370,6 +391,7 @@ class SailSettingsAnalyzer {
         for (const adj of adjustments) {
             if (adj.type === 'reef') messages.push(this.cm.t('sail.advice.reef_needed'));
             else if (adj.type === 'depower') messages.push(this.cm.t('sail.advice.reduce_heel'));
+            else if (adj.type === 'storm') messages.push(this.cm.t('sail.advice.storm_config'));
             else if (adj.type === 'safety') messages.push(this.cm.t('sail.advice.preventer_rig'));
         }
         return messages.join('. ') || this.cm.t('sail.advice.settings_ok');

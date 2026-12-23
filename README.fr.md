@@ -132,7 +132,7 @@ Kokoro, avec le script fourni dans ce dépôt :
 sudo mkdir -p /opt/kokoro && sudo chown "$USER" /opt/kokoro
 python3 -m venv /opt/kokoro/venv
 /opt/kokoro/venv/bin/pip install kokoro-onnx soundfile
-cp ~/ocearo-core/scripts/ocearo-tts.py /opt/kokoro/
+cp ~/ocearo-core/plugin/scripts/ocearo-tts.py /opt/kokoro/
 cd /opt/kokoro
 wget https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
 wget https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
@@ -171,6 +171,7 @@ Dans **Admin UI → Plugin Config → Océaro Core**. Les réglages principaux :
 | `ais.maxRange` · `ais.maxTCPA` | `5` NM · `30` min | Cibles prises en compte |
 | `ais.announceCooldownMinutes` | `5` | Avant de réannoncer une cible au même niveau d'urgence |
 | `anchor.defaultRadius` · `watchRadiusPercent` | `30` m · `80` % | Alarme de dérapage et pré-alerte |
+| `alerts.depthWarn` · `depthAlarm` | `3` m · `2,5` m | Avertissement et alarme de petit fond, en route |
 | `bathymetry.enabled` · `autoDownload` · `radiusNm` | `true` · `true` · `30` | MNT SHOM autour du bateau (100 à 150 Mo chacun, téléchargés une fois) |
 | `startupAnalysis.enabled` | `true` | Briefing vocal au démarrage |
 | `schedules.alertCheck` · `sailAnalysis` · `aisCheck` · `weatherUpdate` | `30` · `120` · `15` · `300` s | Fréquence de chaque analyse |
@@ -209,7 +210,7 @@ Sous `/plugins/ocearo-core/`. Débit limité par client : 120 requêtes/min, 10/
 
 **Lit** les chemins standard : `navigation.*` (position, SOG/COG, cap, vitesse surface, assiette, état, loch, route et prochain waypoint), `environment.*` (vent dont rafales, profondeur, courant, pression, température et humidité extérieures, marée), `electrical.batteries.*`, `propulsion.*`, `tanks.*`, les cibles AIS de `vessels.*` (position, route, vitesse, statut de navigation, type et dimensions) et toutes les `notifications.*`.
 
-**Publie** `navigation.anchor.*` (position, rayon, longueur de mouillage) et les notifications `notifications.navigation.anchor.drag` (urgence), `…anchor.watch` (avertissement), `…anchor.modeChange`, ainsi que ses propres `notifications.ocearo.*`.
+**Publie** `navigation.anchor.*` (position, rayon, longueur de mouillage) et les notifications `notifications.navigation.anchor.drag` (urgence), `…anchor.watch` (avertissement), `…anchor.positionLost` (alarme : plus de position GPS depuis une minute), `…anchor.modeChange`, ainsi que ses propres `notifications.ocearo.*`.
 
 ---
 
@@ -243,7 +244,7 @@ plugin/
 └── test/                 suites node:test
 ```
 
-Plus de détails dans [docs/](docs/) : [architecture](docs/ARCHITECTURE.md), [configuration](docs/CONFIGURATION.md), [installation](docs/docs/INSTALLATION.md).
+Plus de détails dans [docs/](docs/) : [architecture](docs/ARCHITECTURE.md), [configuration](docs/CONFIGURATION.md), [installation](docs/INSTALLATION.md).
 
 ---
 

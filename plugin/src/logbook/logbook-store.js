@@ -32,6 +32,8 @@ class LogbookStore {
         this._indexPath = path.join(this._baseDir, 'index.json');
         this._fuelLogPath = path.join(this._baseDir, 'fuel-log.json');
         this._index = {};
+        // Writes to the shared files (index, fuel log), one after the other
+        this._writes = Promise.resolve();
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -52,7 +54,7 @@ class LogbookStore {
             this._loadIndex();
             this.app.debug(`LogbookStore initialised — ${Object.keys(this._index).length} entries`);
         } catch (err) {
-            this.app.error('LogbookStore init error:', err.message);
+            this.app.error(`LogbookStore init error: ${err.message}`);
             throw err;
         }
     }
@@ -77,14 +79,16 @@ class LogbookStore {
                     entries = entries.filter(([, meta]) => meta.datetime >= startDate);
                 }
                 if (endDate) {
-                    entries = entries.filter(([, meta]) => meta.datetime <= endDate);
+                    // A day without a time includes the whole day
+                    const until = /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? `${endDate}T23:59:59.999Z` : endDate;
+                    entries = entries.filter(([, meta]) => meta.datetime <= until);
                 }
                 if (category) {
                     entries = entries.filter(([, meta]) => meta.category === category);
                 }
 
                 // Sort descending by datetime
-                entries.sort((a, b) => b[1].datetime.localeCompare(a[1].datetime));
+                entries.sort((a, b) => String(b[1].datetime).localeCompare(String(a[1].datetime)));
 
                 if (limit) {
                     entries = entries.slice(0, parseInt(limit, 10));
@@ -103,34 +107,25 @@ class LogbookStore {
      * @param {string} [property]  optional sub-property path
      * @returns {Promise<object>}
      */
-    getResource(id, property) {
-        return new Promise((resolve, reject) => {
-            try {
-                const filePath = path.join(this._entriesDir, `${id}.json`);
-                if (!fs.existsSync(filePath)) {
-                    reject(new Error(`Logbook entry not found: ${id}`));
-                    return;
-                }
-                const raw = fs.readFileSync(filePath, 'utf8');
-                let entry = JSON.parse(raw);
+    async getResource(id, property) {
+        let entry;
+        try {
+            entry = JSON.parse(await fsp.readFile(this._entryPath(id), 'utf8'));
+        } catch (err) {
+            if (err.code === 'ENOENT') throw new Error(`Logbook entry not found: ${id}`, { cause: err });
+            throw new Error(`LogbookStore.getResource failed: ${err.message}`, { cause: err });
+        }
+        if (!property) return entry;
+        return property.split('.').reduce(
+            (value, part) => (value && typeof value === 'object' ? value[part] : undefined),
+            entry
+        );
+    }
 
-                if (property) {
-                    const parts = property.split('.');
-                    for (const part of parts) {
-                        if (entry && typeof entry === 'object') {
-                            entry = entry[part];
-                        } else {
-                            entry = undefined;
-                            break;
-                        }
-                    }
-                }
-
-                resolve(entry);
-            } catch (err) {
-                reject(new Error(`LogbookStore.getResource failed: ${err.message}`));
-            }
-        });
+    /** File of an entry. Ids come from the API: nothing but a plain name is let through. */
+    _entryPath(id) {
+        if (!/^[\w-]+$/.test(String(id))) throw new Error('Invalid logbook entry id');
+        return path.join(this._entriesDir, `${id}.json`);
     }
 
     /**
@@ -147,20 +142,15 @@ class LogbookStore {
                 updatedAt: new Date().toISOString()
             };
 
-            if (!entry.datetime) {
-                entry.datetime = entry.updatedAt;
-            }
+            // One format for all, so that entries sort and filter by date
+            const date = new Date(entry.datetime ?? NaN);
+            entry.datetime = Number.isNaN(date.getTime()) ? entry.updatedAt : date.toISOString();
 
             // Write full entry (atomic, non-blocking)
-            const filePath = path.join(this._entriesDir, `${id}.json`);
-            await this._atomicWrite(filePath, JSON.stringify(entry, null, 2));
+            await this._atomicWrite(this._entryPath(id), JSON.stringify(entry, null, 2));
 
             // Update index
-            this._index[id] = {
-                datetime: entry.datetime,
-                title: entry.title || entry.text?.substring(0, 60) || 'Logbook entry',
-                category: entry.category || 'navigation'
-            };
+            this._index[id] = this._indexEntry(entry);
             await this._saveIndex();
         } catch (err) {
             throw new Error(`LogbookStore.setResource failed: ${err.message}`, { cause: err });
@@ -174,8 +164,7 @@ class LogbookStore {
      */
     async deleteResource(id) {
         try {
-            const filePath = path.join(this._entriesDir, `${id}.json`);
-            await fsp.unlink(filePath).catch(err => {
+            await fsp.unlink(this._entryPath(id)).catch(err => {
                 if (err.code !== 'ENOENT') throw err;
             });
             delete this._index[id];
@@ -222,7 +211,7 @@ class LogbookStore {
                 const entry = await this.getResource(id);
                 entries.push(entry);
             } catch (e) {
-                this.app.warn(`LogbookStore: could not read entry ${id}: ${e.message}`);
+                this.app.error(`LogbookStore: could not read entry ${id}: ${e.message}`);
             }
         }
         return entries;
@@ -237,17 +226,18 @@ class LogbookStore {
      * @param {object} record  { liters, cost, additive, engineHours, ... }
      * @returns {Promise<string>}  record id
      */
-    async addFuelEntry(record) {
-        const entries = this._loadFuelLog();
+    addFuelEntry(record) {
         const id = this.generateId();
-        const entry = {
-            ...record,
-            id,
-            datetime: record.datetime || new Date().toISOString()
-        };
-        entries.push(entry);
-        await this._saveFuelLog(entries);
-        return id;
+        return this._oneByOne(async () => {
+            const entries = this._loadFuelLog();
+            entries.push({
+                ...record,
+                id,
+                datetime: record.datetime || new Date().toISOString()
+            });
+            await this._atomicWrite(this._fuelLogPath, JSON.stringify(entries, null, 2));
+            return id;
+        });
     }
 
     /**
@@ -262,17 +252,50 @@ class LogbookStore {
     // Private helpers
     // ─────────────────────────────────────────────────────────────────────────
 
+    /** Run a write after the ones already asked for; a failure stays its own. */
+    _oneByOne(write) {
+        const result = this._writes.then(write);
+        this._writes = result.catch(() => {});
+        return result;
+    }
+
+    _indexEntry(entry) {
+        const title = entry.title || (typeof entry.text === 'string' && entry.text.substring(0, 60));
+        return {
+            datetime: entry.datetime,
+            title: title || 'Logbook entry',
+            category: entry.category || 'navigation'
+        };
+    }
+
     _loadIndex() {
         try {
             if (fs.existsSync(this._indexPath)) {
-                this._index = JSON.parse(fs.readFileSync(this._indexPath, 'utf8'));
-            } else {
-                this._index = {};
+                const index = JSON.parse(fs.readFileSync(this._indexPath, 'utf8'));
+                if (index && typeof index === 'object' && !Array.isArray(index)) {
+                    this._index = index;
+                    return;
+                }
             }
         } catch (err) {
-            this.app.warn('LogbookStore: could not load index, starting fresh:', err.message);
-            this._index = {};
+            this.app.error(`LogbookStore: index unreadable, rebuilding it: ${err.message}`);
         }
+        this._rebuildIndex();
+    }
+
+    /** The entries are the logbook; the index only lists them. */
+    _rebuildIndex() {
+        this._index = {};
+        for (const file of fs.readdirSync(this._entriesDir)) {
+            if (!file.endsWith('.json')) continue;
+            try {
+                const entry = JSON.parse(fs.readFileSync(path.join(this._entriesDir, file), 'utf8'));
+                this._index[path.basename(file, '.json')] = this._indexEntry(entry);
+            } catch (err) {
+                this.app.error(`LogbookStore: skipped unreadable entry ${file}: ${err.message}`);
+            }
+        }
+        if (Object.keys(this._index).length > 0) this._saveIndex();
     }
 
     /**
@@ -290,28 +313,24 @@ class LogbookStore {
 
     async _saveIndex() {
         try {
-            await this._atomicWrite(this._indexPath, JSON.stringify(this._index, null, 2));
+            await this._oneByOne(() => this._atomicWrite(this._indexPath, JSON.stringify(this._index, null, 2)));
         } catch (err) {
-            this.app.error('LogbookStore: could not save index:', err.message);
+            this.app.error(`LogbookStore: could not save index: ${err.message}`);
         }
     }
 
     _loadFuelLog() {
+        if (!fs.existsSync(this._fuelLogPath)) return [];
         try {
-            if (fs.existsSync(this._fuelLogPath)) {
-                return JSON.parse(fs.readFileSync(this._fuelLogPath, 'utf8'));
-            }
+            const entries = JSON.parse(fs.readFileSync(this._fuelLogPath, 'utf8'));
+            if (Array.isArray(entries)) return entries;
+            throw new Error('not a list');
         } catch (err) {
-            this.app.warn('LogbookStore: could not load fuel log:', err.message);
-        }
-        return [];
-    }
-
-    async _saveFuelLog(entries) {
-        try {
-            await this._atomicWrite(this._fuelLogPath, JSON.stringify(entries, null, 2));
-        } catch (err) {
-            this.app.error('LogbookStore: could not save fuel log:', err.message);
+            // Set aside, not overwritten by the next refill
+            const kept = `${this._fuelLogPath}.unreadable-${Date.now()}`;
+            fs.renameSync(this._fuelLogPath, kept);
+            this.app.error(`LogbookStore: fuel log unreadable (${err.message}), kept as ${kept}`);
+            return [];
         }
     }
 }

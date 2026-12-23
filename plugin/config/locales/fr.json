@@ -296,7 +296,8 @@
     "engine": "Alerte moteur : {value}",
     "temperature": "Alerte température : {value}",
     "no_alerts": "Aucune alerte active",
-    "count": "{count} alertes actives"
+    "count": "{count} alertes actives",
+    "message": "Alerte : {message}"
   },
   "tides": {
     "high": "Pleine mer",
@@ -365,15 +366,27 @@
       "gybe": "Empannage recommandé. Cap cible {heading}°.",
       "strong_wind": "Vent fort, {speed} nœuds. Vérifiez les ris et la stabilité.",
       "approaching_mark": "Approche de la marque. Préparez le virement ou l'empannage et anticipez le contournement."
-    }
+    },
+    "missing_data": "Il manque le vent, le cap ou la position pour un conseil tactique."
   },
   "route": {
     "no_destination": "Aucune destination définie.",
-    "no_position": "Position actuelle inconnue."
+    "no_position": "Position actuelle inconnue.",
+    "planned": "Destination à {distance} milles au {bearing} degrés, environ {hours} heures."
   },
   "anchor": {
     "depthAtLowWater": "Au mouillage : à basse mer vers {time}, il ne restera qu'environ {depth} mètres. Vérifie la longueur de chaîne et la place pour éviter.",
     "depthLow": "Au mouillage : profondeur faible, {depth} mètres.",
-    "depthAlarm": "Alerte au mouillage : plus que {depth} mètres d'eau."
+    "depthAlarm": "Alerte au mouillage : plus que {depth} mètres d'eau.",
+    "dragging": "Le mouillage dérape ! Bateau à {distance} mètres de l'ancre, limite {limit} mètres.",
+    "nearLimit": "Mouillage : {distance} mètres de l'ancre, proche de la limite de {limit} mètres.",
+    "positionLost": "Alarme de mouillage aveugle : plus de position GPS depuis {seconds} secondes.",
+    "stillDeployed": "L'ancre est toujours au fond : la surveillance du mouillage continue.",
+    "notArmed": "Attention : pas de position GPS, l'alarme de mouillage n'est pas active.",
+    "armed": "Position GPS reçue : l'alarme de mouillage est active."
+  },
+  "depth": {
+    "warn": "Profondeur faible, {depth} mètres. Prépare-toi à remonter la dérive et à quitter la zone.",
+    "alarm": "Alerte profondeur, {depth} mètres. Remonte la dérive et sors de la zone."
   }
 }

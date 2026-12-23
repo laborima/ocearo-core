@@ -18,6 +18,23 @@ const { textUtils } = require('../common');
 /** Metres per nautical mile */
 const NM = 1852;
 
+/** Slower than this (knots) a course means nothing: the vessel is where it is */
+const STOPPED_KTS = 0.3;
+
+/**
+ * A target not heard for this long is no longer where it was: gone out of
+ * range, or alongside with its transponder off. Class B vessels at anchor
+ * report every three minutes.
+ */
+const TARGET_MAX_AGE_MS = 7 * 60_000;
+
+/** Speed and course for the collision geometry, or null when they are not known */
+const motionOf = (sog, cog) => {
+    if (!Number.isFinite(sog)) return null;
+    if (Number.isFinite(cog)) return { sog, cog };
+    return sog < STOPPED_KTS ? { sog: 0, cog: 0 } : null;
+};
+
 /** How urgent each action is: a more urgent one is announced at once */
 const ACTION_URGENCY = {
     stand_on: 0, give_way_slow: 1, give_way_astern: 1, give_way_starboard: 1, head_on_starboard: 2,
@@ -70,9 +87,10 @@ class AISAnalyzer {
 
         const targets = this._readAISTargets();
         const results = [];
-        const own = {
-            course: ownCog ?? 0,
-            speed: ownSog ?? 0,
+        const ownMotion = motionOf(ownSog, ownCog);
+        const own = ownMotion && {
+            course: ownMotion.cog,
+            speed: ownMotion.sog,
             category: colregs.ownCategory(this._ownStatus()),
         };
         const twd = this._selfNumber('environment.wind.directionTrue', 180 / Math.PI);
@@ -87,11 +105,39 @@ class AISAnalyzer {
             if (range > this.maxRange) continue;
 
             const bearing = this._bearing(ownPos, tgtPos);
-            const relativeBearing = this._normalizeAngle(bearing - (ownCog ?? 0));
+            const relativeBearing = ownCog === null ? null : this._normalizeAngle(bearing - ownCog);
+
+            // A missing speed or course is not a zero: no closest point can be
+            // told, and none is made up. The target stays listed with its range.
+            const targetMotion = motionOf(target.sog, target.cog);
+            if (!ownMotion || !targetMotion) {
+                results.push({
+                    mmsi: target.mmsi,
+                    name: target.name || `MMSI ${target.mmsi}`,
+                    callsign: target.callsign,
+                    shipType: target.shipType,
+                    range: Math.round(range * 100) / 100,
+                    bearing: Math.round(bearing),
+                    relativeBearing: relativeBearing === null ? null : Math.round(relativeBearing),
+                    cpa: null,
+                    tcpa: null,
+                    risk: range < this.dangerCPA ? 'watch' : 'safe',
+                    colregs: null,
+                    role: null,
+                    rule: null,
+                    reason: null,
+                    action: null,
+                    category: colregs.targetCategory(target),
+                    position: tgtPos,
+                    sog: target.sog,
+                    cog: target.cog
+                });
+                continue;
+            }
 
             const cpaResult = this._calculateCPA(
-                ownPos, ownSog ?? 0, ownCog ?? 0,
-                tgtPos, target.sog ?? 0, target.cog ?? 0
+                ownPos, ownMotion.sog, ownMotion.cog,
+                tgtPos, targetMotion.sog, targetMotion.cog
             );
 
             const risk = this._classifyRisk(cpaResult.cpa, cpaResult.tcpa);
@@ -100,7 +146,7 @@ class AISAnalyzer {
             const advice = colregs.advise({
                 own,
                 target: {
-                    x: east, y: north, course: target.cog ?? 0, speed: target.sog ?? 0,
+                    x: east, y: north, course: targetMotion.cog, speed: targetMotion.sog,
                     category: colregs.targetCategory(target),
                 },
                 twd,
@@ -117,7 +163,7 @@ class AISAnalyzer {
                 shipType: target.shipType,
                 range: Math.round(range * 100) / 100,
                 bearing: Math.round(bearing),
-                relativeBearing: Math.round(relativeBearing),
+                relativeBearing: relativeBearing === null ? null : Math.round(relativeBearing),
                 cpa: Math.round(cpaResult.cpa * 100) / 100,
                 tcpa: Math.round(cpaResult.tcpa * 10) / 10,
                 risk,
@@ -137,7 +183,7 @@ class AISAnalyzer {
         results.sort((a, b) => {
             const diff = (RISK_ORDER[a.risk] ?? 4) - (RISK_ORDER[b.risk] ?? 4);
             if (diff !== 0) return diff;
-            return a.cpa - b.cpa;
+            return (a.cpa ?? Infinity) - (b.cpa ?? Infinity) || a.range - b.range;
         });
 
         return results;
@@ -261,7 +307,9 @@ class AISAnalyzer {
      * @returns {'danger'|'caution'|'watch'|'safe'}
      */
     _classifyRisk(cpa, tcpa) {
-        if (tcpa <= 0 || tcpa > this.maxTCPA) return 'safe';
+        // Not closing, but close: side by side at the same speed
+        if (tcpa <= 0) return cpa < this.dangerCPA ? 'watch' : 'safe';
+        if (tcpa > this.maxTCPA) return 'safe';
         if (cpa < this.dangerCPA && tcpa < 15) return 'danger';
         if (cpa < this.cautionCPA && tcpa < 20) return 'caution';
         if (cpa < this.watchCPA) return 'watch';
@@ -323,12 +371,13 @@ class AISAnalyzer {
                 if (selfId && id === selfId) continue;
 
                 const pos = this._extractNestedValue(vessel, 'navigation.position');
-                if (!pos || pos.latitude === undefined) continue;
+                if (!Number.isFinite(pos?.latitude) || !Number.isFinite(pos?.longitude)) continue;
+                const heard = Date.parse(vessel.navigation.position.timestamp);
+                if (Date.now() - heard > TARGET_MAX_AGE_MS) continue;
 
                 const sogRaw = this._extractNestedValue(vessel, 'navigation.speedOverGround');
-                const cogRaw = this._extractNestedValue(vessel, 'navigation.courseOverGroundTrue');
                 const sog = typeof sogRaw === 'number' ? sogRaw * 1.94384 : null;
-                const cog = typeof cogRaw === 'number' ? cogRaw * (180 / Math.PI) : null;
+                const cog = this._trueCourse(path => this._extractNestedValue(vessel, path));
 
                 const callsign = this._extractNestedValue(vessel, 'communication.callsignVhf');
                 const name = this._extractNestedValue(vessel, 'name')
@@ -429,9 +478,22 @@ class AISAnalyzer {
     }
 
     _extractCOG(vesselData) {
-        const raw = vesselData?.navigation?.courseOverGroundTrue;
-        const cog = (raw !== null && typeof raw === 'object' && 'value' in raw) ? raw.value : raw;
-        return typeof cog === 'number' ? cog * (180 / Math.PI) : null;
+        return this._trueCourse(path => this._extractNestedValue(vesselData, path));
+    }
+
+    /**
+     * Course over ground in degrees true, or null: some instruments only give
+     * the magnetic course.
+     * @param {function(string): *} read  value of a Signal K path
+     */
+    _trueCourse(read) {
+        const cogTrue = read('navigation.courseOverGroundTrue');
+        if (typeof cogTrue === 'number') return cogTrue * (180 / Math.PI);
+        const cogMagnetic = read('navigation.courseOverGroundMagnetic');
+        if (typeof cogMagnetic !== 'number') return null;
+        const variation = read('navigation.magneticVariation') ?? this._selfValue('navigation.magneticVariation');
+        const degrees = (cogMagnetic + (typeof variation === 'number' ? variation : 0)) * (180 / Math.PI);
+        return (degrees % 360 + 360) % 360;
     }
 
     // ────────── GEOMETRY HELPERS ──────────
@@ -471,15 +533,23 @@ class AISAnalyzer {
     }
 
     /**
-     * Cleanup old announcement entries.
+     * Cleanup old announcement entries. The last action goes with them: a
+     * vessel met again later starts afresh.
      */
     cleanup() {
         const now = Date.now();
         for (const [key, time] of this._announced) {
             if (now - time > this.announceCooldown * 3) {
                 this._announced.delete(key);
+                this._lastAction.delete(key);
             }
         }
+    }
+
+    /** Forget what was announced: nothing was said aloud, alongside or at anchor */
+    resetAnnouncements() {
+        this._announced.clear();
+        this._lastAction.clear();
     }
 }
 

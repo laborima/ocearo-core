@@ -47,7 +47,7 @@ test('forecast: chronological from the current hour; longitude 0 is a position',
     const now = Date.now();
     const hour = (h) => new Date(now + h * 3600e3).toISOString();
     const raw = { b: { date: hour(1), wind: { speedTrue: 6 } }, a: { date: hour(-3), wind: { speedTrue: 1 } }, c: { date: hour(0), wind: { speedTrue: 5 } } };
-    const parsed = provider._parseForecastResponse(raw);
+    const parsed = provider._upcoming(provider._parseForecastResponse(raw));
     assert.deepStrictEqual(parsed.map(e => Math.round(e.windSpeed)), [10, 12]);
 
     let called = null;
@@ -57,7 +57,7 @@ test('forecast: chronological from the current hour; longitude 0 is a position',
         provider._serverUrl = 'http://127.0.0.1:3000';
         const data = await provider._fetchForecast({ latitude: 49.5, longitude: 0 });
         assert.ok(called && called.includes('lon=0'));
-        assert.strictEqual(data.length, 2);
+        assert.strictEqual(provider._upcoming(data).length, 2);
     } finally {
         global.fetch = realFetch;
     }

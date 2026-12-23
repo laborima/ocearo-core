@@ -246,7 +246,7 @@
         "suppressionMinutes": {
           "type": "number",
           "title": "Alert Suppression (min)",
-          "description": "Minimum delay between identical alerts in minutes.",
+          "description": "Delay before a lasting alarm is said again under way. Emergencies: every 2 minutes; warnings, and alarms alongside: 30 minutes at least.",
           "default": 5,
           "minimum": 1,
           "maximum": 60
@@ -256,6 +256,22 @@
           "title": "Speak Alarms",
           "description": "Speak SignalK alarms aloud.",
           "default": true
+        },
+        "depthWarn": {
+          "type": "number",
+          "title": "Shallow Water Warning (m)",
+          "description": "Depth (below the keel when known, else below the transducer) that triggers a warning.",
+          "default": 3,
+          "minimum": 0.5,
+          "maximum": 20
+        },
+        "depthAlarm": {
+          "type": "number",
+          "title": "Depth Alarm (m)",
+          "description": "Depth that triggers the alarm. Keep it below the warning.",
+          "default": 2.5,
+          "minimum": 0.3,
+          "maximum": 20
         }
       }
     },

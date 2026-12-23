@@ -6,6 +6,8 @@
  * to recommend optimal routing strategies.
  */
 
+const { normaliseDestination, finiteOrNull } = require('../common');
+
 class RoutePlanner {
     constructor(app, config, llm, cm) {
         this.app = app;
@@ -23,30 +25,30 @@ class RoutePlanner {
      */
     async planRoute(vesselData, weatherData, context) {
         try {
-            if (!context || !context.destination || !context.destination.position) {
+            const destination = normaliseDestination(context?.destination);
+            if (!destination) {
                 return {
                     status: 'no_destination',
-                    message: this.cm.t('route.no_destination') || 'No destination set.',
+                    message: this.cm.t('route.no_destination'),
                     analysis: null
                 };
             }
 
-            const destination = context.destination.position;
-            const currentPosition = vesselData.position;
-
-            if (!currentPosition || !currentPosition.latitude || !currentPosition.longitude) {
+            const currentPosition = normaliseDestination(vesselData.position);
+            if (!currentPosition) {
                 return {
                     status: 'no_position',
-                    message: this.cm.t('route.no_position') || 'Current position unknown.',
+                    message: this.cm.t('route.no_position'),
                     analysis: null
                 };
             }
 
             const bearing = this._calculateBearing(currentPosition, destination);
 
-            // Great-circle distance in nautical miles, ETA from current SOG (fallback 5 kn)
+            // Great-circle distance in nautical miles, ETA from current SOG in
+            // knots (5 kn while the boat is not moving)
             const distanceNM = this._haversineDistanceNM(currentPosition, destination);
-            const speedKts = vesselData.speed * 1.94384;
+            const speedKts = vesselData.speed;
             const avgSpeed = speedKts > 1 ? speedKts : 5;
             const etaHours = distanceNM / avgSpeed;
 
@@ -68,7 +70,7 @@ class RoutePlanner {
                 timestamp: new Date().toISOString()
             };
         } catch (error) {
-            this.app.error('Route planning failed:', error);
+            this.app.error(`Route planning failed: ${error.message}`);
             return this.getFallbackAnalysis();
         }
     }
@@ -110,12 +112,15 @@ class RoutePlanner {
                 ? `Planification de route IA. Destination à ${distanceNM.toFixed(1)} NM, cap ${Math.round(bearing)}°. ETA: ${etaHours.toFixed(1)}h. `
                 : `AI Route Planning. Destination at ${distanceNM.toFixed(1)} NM, bearing ${Math.round(bearing)}°. ETA: ${etaHours.toFixed(1)}h. `;
                 
-            const windSpeed = weatherData?.current?.windSpeed || vesselData.wind?.speed || 0;
-            const windDir = weatherData?.current?.windDirection || vesselData.wind?.direction || 0;
+            const windSpeed = finiteOrNull(weatherData?.current?.windSpeed) ?? finiteOrNull(vesselData.wind?.speed);
+            const windDir = finiteOrNull(weatherData?.current?.windDirection) ?? finiteOrNull(vesselData.wind?.direction);
             
-            prompt += isFrench 
-                ? `Vent: ${windSpeed} nds, Direction: ${windDir}°. `
-                : `Wind: ${windSpeed} kts, Direction: ${windDir}°. `;
+            if (windSpeed !== null) {
+                prompt += isFrench ? `Vent: ${Math.round(windSpeed)} nds. ` : `Wind: ${Math.round(windSpeed)} kts. `;
+            }
+            if (windDir !== null) {
+                prompt += isFrench ? `Vent du ${Math.round(windDir)}°. ` : `Wind from ${Math.round(windDir)}°. `;
+            }
                                
             prompt += isFrench 
                 ? `Fournis une stratégie de routage optimale, en tenant compte des polaires du navire, des dangers potentiels, et des allures recommandées.`
@@ -132,9 +137,10 @@ class RoutePlanner {
     getFallbackAnalysis() {
         return {
             status: 'unknown',
-            distanceNM: 0,
-            bearing: 0,
-            etaHours: 0,
+            message: this.cm.t('general.analysis_failed'),
+            distanceNM: null,
+            bearing: null,
+            etaHours: null,
             expertAdvice: [],
             analysis: null,
             timestamp: new Date().toISOString()

@@ -9,7 +9,15 @@ const fs = require('fs');
 const os = require('os');
 const { execFileSync } = require('child_process');
 
-const PAGE_SIZE = 4096;
+/** Memory page size: 4 KB on most systems, 16 KB on a Raspberry Pi 5. */
+const PAGE_SIZE = (() => {
+    try {
+        const size = Number(execFileSync('getconf', ['PAGESIZE'], { timeout: 2000, encoding: 'utf8' }));
+        return size > 0 ? size : 4096;
+    } catch {
+        return 4096;
+    }
+})();
 
 /** Read a file, returning null instead of throwing when it is absent. */
 function readOr(path, fallback = null) {

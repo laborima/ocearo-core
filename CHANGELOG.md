@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+A full review of the plugin, centred on what the crew relies on: the alarms, the voice and the autopilot.
+
+### Added
+
+- **The anchor watch says when it is blind.** No GPS position for a minute raises an alarm; choosing *anchored* without a position is announced, and the drag alarm arms by itself once the position comes.
+- **Depth thresholds in the settings** (`alerts.depthWarn`, `alerts.depthAlarm`), and depth and anchor messages in the boat's language.
+- **A fallback voice**: when Kokoro or Piper does not work, eSpeak takes over if it is installed, and the message is said again.
+
+### Fixed
+
+- **With security on, the plugin refused everybody**, administrators included, and the server kept its routes for administrators. Accounts with write access can now use it all, read-only ones can read.
+- **Alarms waited for the AI** (a minute or more on a Raspberry Pi) and were queued behind ordinary messages. Warnings and alarms are said at once, the most important first. An emergency is repeated every 2 minutes, and an alert that gets worse is always said.
+- **"object Object" was said aloud** after a collision danger. The late AI comment on collisions is gone; the COLREGS advice stays.
+- **Disengaging the autopilot from the gamepad could be dropped** when another command was still running, and a pilot that never answered blocked the gamepad.
+- **Anchor**: a single GPS glitch no longer sounds the drag alarm, an invalid position no longer clears it, and repositioning uses the heading instead of the course over ground. The configured radius and early warning are used.
+- **AIS**: a missing speed or course was taken as zero, and vessels no longer heard stayed as targets.
+- **Sail trim**: the apparent wind was computed the wrong way round, and dangerous heel or storm advice was never spoken.
+- **Route**: the destination was never found, and the arrival time was wrong with the boat's speed read twice as fast.
+- **Tide** said "rising" just after high water. **Weather**: no "good window" without a forecast, no squall warning in light air, changes for the worse are announced, and the forecast works with the server's security or HTTPS on.
+- **Logbook**: recent entries and statistics were read in the wrong order, a damaged index hid every entry (it is rebuilt), and refills saved together could be lost.
+- **Failure watch**: a lasting problem called the AI every minute; it is reported once, then every half hour. An unknown battery value is no longer a critical battery.
+- **AI**: the *Enable AI* setting works, and a sleeping Ollama is used as soon as it is awake.
+
 ## [1.3.0] - 2026-11-15
 
 Fixes from days on board, the package made ready for npm and the Signal K App Store, and a full test on a Raspberry Pi 5 with Signal K server 2.37. First release on npm: install it from the App Store.

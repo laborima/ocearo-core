@@ -31,6 +31,12 @@ const BEAUFORT = [
     { force: 12, max: 999, label: 'Hurricane',          sea: 'phenomenal',     sailAdvice: 'survival' }
 ];
 
+/** Slower gusts raise no alert, whatever their ratio to the wind. */
+const MIN_GUST_KTS = 15;
+/** From here a rising wind or sea counts as weather going bad. */
+const WORRYING_WIND_KTS = 15;
+const WORRYING_WAVES_M = 1;
+
 class MeteoAnalyzer {
     /**
      * @param {object} app             SignalK app object
@@ -74,7 +80,7 @@ class MeteoAnalyzer {
             }
 
             let tideData = null;
-            if (this.config.tidesProvider?.enabled && this.tidesProvider) {
+            if (this.config.tidesProvider?.enabled !== false && this.tidesProvider) {
                 try {
                     tideData = await this.tidesProvider.getTideData();
                 } catch (error) {
@@ -99,7 +105,7 @@ class MeteoAnalyzer {
                 timestamp: new Date().toISOString()
             };
         } catch (error) {
-            this.app.error('Weather analysis failed:', error);
+            this.app.error(`Weather analysis failed: ${error.message}`);
             return this.getFallbackAnalysis(vesselData);
         }
     }
@@ -114,7 +120,8 @@ class MeteoAnalyzer {
         const gustSpeed = current.windGust ?? current.gustSpeed ?? 0;
 
         const beaufort = this.getBeaufort(windSpeed);
-        const gustFactor = windSpeed > 0 ? gustSpeed / windSpeed : 1;
+        // Gusts only matter once they carry some wind: 3 to 6 knots is no squall
+        const gustFactor = windSpeed > 0 && gustSpeed >= MIN_GUST_KTS ? gustSpeed / windSpeed : 1;
         const pressureTrend = this.analyzePressureTrend();
 
         const assessment = {
@@ -310,25 +317,25 @@ class MeteoAnalyzer {
     // ────────── WEATHER WINDOW ──────────
 
     _assessWeatherWindow(forecast, beaufort) {
-        if (!forecast) return { available: false };
-
-        const h6 = forecast.hours6 || {};
-        const h12 = forecast.hours12 || {};
-        const h24 = forecast.hours24 || {};
+        const h6 = forecast?.hours6 || {};
+        const h12 = forecast?.hours12 || {};
+        const h24 = forecast?.hours24 || {};
+        // No wind forecast is not a promise of light wind
+        if (!Number.isFinite(h6.windSpeedMax)) return { available: false };
 
         const windows = [];
-        if ((h6.windSpeedMax || 0) <= 20 && (h6.waveHeightMax || 0) <= 2) {
+        if (h6.windSpeedMax <= 20 && (h6.waveHeightMax || 0) <= 2) {
             windows.push({ period: '6h', quality: 'good' });
-        } else if ((h6.windSpeedMax || 0) <= 25) {
+        } else if (h6.windSpeedMax <= 25) {
             windows.push({ period: '6h', quality: 'fair' });
         }
 
-        if ((h12.windSpeedMax || 0) <= 20 && (h12.waveHeightMax || 0) <= 2) {
+        if (Number.isFinite(h12.windSpeedMax) && h12.windSpeedMax <= 20 && (h12.waveHeightMax || 0) <= 2) {
             windows.push({ period: '12h', quality: 'good' });
         }
 
         const deteriorating = (h12.windSpeedMax || 0) > (h6.windSpeedMax || 0) * 1.3;
-        const improving = (h24.windSpeedMax || 0) < (h12.windSpeedMax || 0) * 0.7;
+        const improving = Number.isFinite(h24.windSpeedMax) && h24.windSpeedMax < (h12.windSpeedMax || 0) * 0.7;
 
         return {
             available: windows.length > 0,
@@ -443,7 +450,9 @@ class MeteoAnalyzer {
             else if (ratio < 0.85) trends.waves = 'calming';
         }
 
-        const deteriorating = trends.wind.includes('increasing') || trends.waves.includes('building');
+        // 4 knots becoming 6 is an increase, not weather going bad
+        const deteriorating = (trends.wind.includes('increasing') && h12.windSpeedMax >= WORRYING_WIND_KTS) ||
+            (trends.waves.includes('building') && h12.waveHeightMax >= WORRYING_WAVES_M);
         const improving = trends.wind.includes('decreasing') && trends.waves.includes('calming');
 
         if (deteriorating) trends.overall = 'deteriorating';
@@ -732,7 +741,7 @@ class MeteoAnalyzer {
 
         // Waves only when the forecast has them
         let speech = this.cm.t(Number.isFinite(current.waveHeight) ? 'weather.current' : 'weather.current_no_waves', {
-            windSpeed: Math.round(current.windSpeed ?? 0),
+            windSpeed: Number.isFinite(current.windSpeed) ? Math.round(current.windSpeed) : '?',
             windDir,
             waveHeight: Number.isFinite(current.waveHeight) ? current.waveHeight.toFixed(1) : ''
         });

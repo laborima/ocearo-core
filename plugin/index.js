@@ -99,6 +99,49 @@ function requireJson(req, res, next) {
 }
 
 /**
+ * Router whose routes declare the access they need: reading for GET, writing
+ * for the rest. Signal K then lets the crew's own accounts (and read-only
+ * visitors, when the server allows them) reach them; a plugin route that
+ * declares nothing is for administrators only. Servers without
+ * `router.access` get plain routes.
+ */
+function withAccess(router) {
+    const declare = (method, level) => (routePath, ...handlers) => {
+        const registrar = typeof router.access === 'function' ? router.access(level) : null;
+        const target = typeof registrar?.[method] === 'function' ? registrar : router;
+        target[method](routePath, ...handlers);
+    };
+    return {
+        use: (...handlers) => router.use(...handlers),
+        get: declare('get', 'readonly'),
+        post: declare('post', 'readwrite'),
+        put: declare('put', 'readwrite'),
+        delete: declare('delete', 'readwrite')
+    };
+}
+
+/**
+ * What a request may do. Signal K 2.x describes the user in `skPrincipal`;
+ * older servers used passport's `user`.
+ */
+function requestAccess(req) {
+    if (req.skIsAuthenticated !== undefined || req.skPrincipal) {
+        const authenticated = req.skIsAuthenticated === true;
+        const permissions = req.skPrincipal?.permissions;
+        return {
+            read: authenticated,
+            write: authenticated && (permissions === 'admin' || permissions === 'readwrite')
+        };
+    }
+    const authenticated = !!(req.isAuthenticated && req.isAuthenticated());
+    const type = String(req.user?.type || '').toLowerCase();
+    return {
+        read: authenticated && !!req.user,
+        write: authenticated && ['admin', 'readwrite', 'write'].includes(type)
+    };
+}
+
+/**
  * Guard: return 503 if a component is not initialised.
  */
 function requireComponent(getComponent, name) {
@@ -109,6 +152,7 @@ function requireComponent(getComponent, name) {
 }
 
 // Import components
+const { normaliseDestination } = require('./src/common');
 const SignalKProvider = require('./src/dataprovider/signalk');
 const WeatherProvider = require('./src/dataprovider/marineweather');
 const TidesProvider = require('./src/dataprovider/tides');
@@ -123,7 +167,27 @@ const SystemMetrics = require('./src/system');
 const BathymetryManager = require('./src/bathymetry');
 const AnchorPlugin = require('./src/anchor/anchor-plugin');
 
+/**
+ * The server's logger prints its first argument only: `error('Failed:', cause)`
+ * loses the cause. Join them into one line.
+ */
+function logWholeLines(app) {
+    const text = (part) => {
+        if (part instanceof Error) return part.stack || part.message;
+        return typeof part === 'object' && part !== null ? JSON.stringify(part) : String(part);
+    };
+    for (const level of ['error', 'debug']) {
+        const log = app[level];
+        if (typeof log !== 'function') continue;
+        app[level] = (...parts) => {
+            if (log.enabled === false) return;
+            log(parts.length > 1 ? parts.map(text).join(' ') : parts[0]);
+        };
+    }
+}
+
 module.exports = function(app) {
+    logWholeLines(app);
     const plugin = {};
     let brain = null;
     let components = {};
@@ -137,7 +201,32 @@ module.exports = function(app) {
         fs.readFileSync(path.join(__dirname, 'schema.json'), 'utf8')
     );
 
-    plugin.start = async function(options) {
+    // Stops everything that runs, one by one: a component that fails to stop
+    // must not leave the others (timers, voice daemon, gamepad) running.
+    const stopAll = async () => {
+        const running = { brain, ...components };
+        const order = ['brain', 'controller', 'bathymetry', 'voice', 'weatherProvider',
+            'tidesProvider', 'signalkProvider', 'memoryManager', 'logbookManager'];
+        for (const name of order) {
+            try {
+                await running[name]?.stop?.();
+            } catch (error) {
+                app.error(`Error stopping ${name}: ${error.message}`);
+            }
+        }
+        brain = null;
+        components = {};
+    };
+
+    // Signal K may stop the plugin while its asynchronous start is still running
+    let starting = Promise.resolve();
+
+    plugin.start = function(options) {
+        starting = startAll(options);
+        return starting;
+    };
+
+    const startAll = async (options) => {
         app.debug('Starting ocearo-core plugin');
         
         // Provide default configuration if none provided
@@ -204,73 +293,31 @@ module.exports = function(app) {
                 await brain.start();
                 
             } catch (error) {
-                error.failedComponent = error.failedComponent || 'Unknown';
-                app.error(`Failed to initialize component: ${error.failedComponent}`, error);
+                app.error(`Failed to initialize component: ${error.message}`);
                 throw error; // Re-throw to be caught by the outer try-catch
             }
-         
-            
-            // Components initialization and starting is now handled in the try-catch block above
             
             app.debug('Set running status...');
             app.setPluginStatus('Running');
             app.debug('ocearo-core plugin started successfully');
             
         } catch (error) {
-            app.error('Failed to start ocearo-core:');
-            app.error('Startup failure details:', {
-                error: error.message,
-                stack: error.stack,
-                failedComponent: error.failedComponent // Add this to component errors
-            });
-            
-            // Cleanup any started components
-            try {
-                if (components.controller) components.controller.stop();
-                if (components.bathymetry) components.bathymetry.stop();
-                if (components.voice) components.voice.stop();
-                if (components.signalkProvider) components.signalkProvider.stop();
-                if (components.memoryManager) await components.memoryManager.stop();
-                if (components.logbookManager) await components.logbookManager.stop();
-            } catch (cleanupError) {
-                app.error('Error during cleanup:', cleanupError);
-            }
-            
+            app.error(`Failed to start ocearo-core: ${error.stack || error.message}`);
+            await stopAll();
             app.setPluginError(error.message);
         }
     };
 
     plugin.stop = async function() {
         app.debug('Stopping ocearo-core plugin');
-        
-        try {
-            // Stop orchestrator
-            if (brain) {
-                await brain.stop();
-                brain = null;
-            }
-            
-            // Stop components
-            if (components.controller) components.controller.stop();
-            if (components.bathymetry) components.bathymetry.stop();
-            if (components.voice) components.voice.stop();
-            if (components.weatherProvider) components.weatherProvider.stop();
-            if (components.tidesProvider) await components.tidesProvider.stop();
-            if (components.signalkProvider) components.signalkProvider.stop();
-            if (components.memoryManager) await components.memoryManager.stop();
-            if (components.logbookManager) await components.logbookManager.stop();
-            
-            // Clear components
-            components = {};
-            
-            app.setPluginStatus('Stopped');
-            
-        } catch (error) {
-            app.error('Error stopping ocearo-core:', error);
-        }
+        await starting;
+        await stopAll();
+        app.setPluginStatus('Stopped');
     };
     
-    plugin.registerWithRouter = function(router) {
+    plugin.registerWithRouter = function(serverRouter) {
+        const router = withAccess(serverRouter);
+
         // SHOM bathymetry tiles: open data a 3D view loads by the dozen, so
         // before the rate limit and the authentication below
         BathymetryManager.registerTileRoute(router, () => components.bathymetry);
@@ -286,28 +333,19 @@ module.exports = function(app) {
             const securityOff = !app.securityStrategy ||
                 (typeof app.securityStrategy.isDummy === 'function' && app.securityStrategy.isDummy());
             if (!securityOff) {
-                // Check if request is authenticated via passport
-                const isAuthenticated = req.isAuthenticated && req.isAuthenticated();
-
-                // Get user type/role from req.user (SignalK sets this: 'admin', 'read', 'readWrite', etc.)
-                const userType = req.user && req.user.type;
-                const hasValidRole = userType === 'admin' || userType === 'readWrite' ||
-                    userType === 'write' || userType === 'read' || userType === 'readwrite';
+                const access = requestAccess(req);
 
                 // Anonymous read-only access (a server setting) only ever covers
                 // reads: a request that changes something (speak, mode, logbook,
                 // controller, downloads, LLM calls) needs a user allowed to write.
-                // Signal K >= 2.x already asks for an admin on plugin routes; this
-                // keeps older servers from accepting anonymous writes.
+                // The server checks the access each route declares; this keeps
+                // older servers from accepting anonymous writes.
                 const isRead = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
-                const canWrite = userType === 'admin' || userType === 'readWrite' || userType === 'readwrite' || userType === 'write';
                 const allowReadOnly = isRead && typeof app.securityStrategy.allowReadOnly === 'function'
                     ? app.securityStrategy.allowReadOnly(req)
                     : false;
 
-                const hasAccess = isRead
-                    ? (isAuthenticated && hasValidRole) || allowReadOnly || (req.user && isAuthenticated)
-                    : isAuthenticated && canWrite;
+                const hasAccess = isRead ? access.read || allowReadOnly : access.write;
 
                 if (!hasAccess) {
                     return res.status(401).json({
@@ -523,7 +561,7 @@ module.exports = function(app) {
             const text = sanitiseString(rawText, 1000);
             if (text.length === 0) return res.status(400).json({ error: 'Text cannot be empty' });
 
-            const validPriorities = ['low', 'normal', 'high'];
+            const validPriorities = ['low', 'normal', 'high', 'critical'];
             if (priority && !validPriorities.includes(priority)) {
                 return res.status(400).json({ error: 'Invalid priority', validPriorities });
             }
@@ -565,7 +603,10 @@ module.exports = function(app) {
             }
             
             if (destination) {
-                components.memoryManager.setDestination(destination.waypoint);
+                if (!normaliseDestination(destination)) {
+                    return res.status(400).json({ error: 'destination needs a waypoint with a latitude and a longitude' });
+                }
+                components.memoryManager.setDestination(destination.waypoint || destination);
                 if (destination.route) {
                     components.memoryManager.setRoute(destination.route);
                 }
@@ -741,11 +782,11 @@ module.exports = function(app) {
 
                 // Build a rich context prompt from the vessel data provided by the UI
                 const vesselSummary = currentData ? [
-                    currentData.speed !== undefined ? `SOG ${(currentData.speed * 1.94384).toFixed(1)} kts` : null,
-                    currentData.course !== undefined ? `COG ${Math.round(currentData.course * 180 / Math.PI)}°` : null,
-                    currentData.wind?.speed !== undefined ? `Vent ${(currentData.wind.speed * 1.94384).toFixed(1)} nds` : null,
-                    currentData.weather?.pressure !== undefined ? `${(currentData.weather.pressure / 100).toFixed(0)} hPa` : null,
-                    currentData.engine?.hours !== undefined ? `Moteur ${(currentData.engine.hours / 3600).toFixed(1)}h` : null
+                    Number.isFinite(currentData.speed) ? `SOG ${(currentData.speed * 1.94384).toFixed(1)} kts` : null,
+                    Number.isFinite(currentData.course) ? `COG ${Math.round(currentData.course * 180 / Math.PI)}°` : null,
+                    Number.isFinite(currentData.wind?.speed) ? `Vent ${(currentData.wind.speed * 1.94384).toFixed(1)} nds` : null,
+                    Number.isFinite(currentData.weather?.pressure) ? `${(currentData.weather.pressure / 100).toFixed(0)} hPa` : null,
+                    Number.isFinite(currentData.engine?.hours) ? `Moteur ${(currentData.engine.hours / 3600).toFixed(1)}h` : null
                 ].filter(Boolean).join(', ') : (isFrench ? 'Aucune donnée bateau' : 'No vessel data');
 
                 let aiText = isFrench
@@ -759,7 +800,7 @@ module.exports = function(app) {
                         const prompt = isFrench
                             ? `Rédige une entrée de journal de bord nautique concise (80 mots max) pour ces conditions : ${vesselSummary}. Sois factuel et professionnel. Réponds uniquement en français.`
                             : `Write a concise nautical logbook entry (max 80 words) for these conditions: ${vesselSummary}. Be factual and professional.`;
-                        const llmText = await components.llm.generateCompletion(prompt, { maxTokens: 120 });
+                        const llmText = await components.llm.generateCompletion(prompt);
                         if (llmText && llmText.trim().length > 0) {
                             aiText = llmText.trim();
                             confidence = 0.92;
@@ -776,7 +817,8 @@ module.exports = function(app) {
                     text: aiText,
                     category: 'navigation'
                 };
-                await components.logbookManager.addLogbookEntry(entry);
+                const saved = await components.logbookManager.addLogbookEntry(entry);
+                if (saved?.success === false) throw new Error(saved.error || 'The entry could not be saved');
 
                 const analysisResult = {
                     summary: aiText,
@@ -807,7 +849,8 @@ module.exports = function(app) {
                 const { startDate, endDate, limit } = req.query;
                 const entries = await components.logbookManager.getAnalysisEntries(startDate, endDate);
                 const maxEntries = Math.min(parseInt(limit, 10) || 50, 200);
-                res.json(entries.slice(-maxEntries));
+                // The logbook lists its newest entries first
+                res.json(entries.slice(0, maxEntries));
             } catch (error) {
                 res.status(500).json({ error: 'Failed to fetch logbook entries', message: error.message });
             }

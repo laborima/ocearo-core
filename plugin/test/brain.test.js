@@ -1,0 +1,126 @@
+const { test } = require('node:test');
+const assert = require('node:assert');
+const Brain = require('../src/brain');
+const ConfigManager = require('../src/config');
+
+/** A brain under way, whose voice and logbook only record */
+const setup = (t, config = {}) => {
+    const said = [];
+    const logged = [];
+    const world = { vessel: {}, notifications: [], alerts: [], position: null };
+    const app = {
+        debug() {}, error() {}, getDataDirPath: () => '/nonexistent',
+        getSelfPath: (p) => (p === 'navigation.position' ? world.position : undefined),
+        getPath: () => world.vessels || {}, selfId: 'me', handleMessage() {}, subscriptionmanager: { subscribe() {} }
+    };
+    const brain = new Brain(app, config, {
+        signalkProvider: {
+            getVesselData: () => world.vessel, getNotifications: () => world.notifications,
+            getCourseData: () => world.course || null, writePath() {}, _getSelfPath: () => undefined
+        },
+        memoryManager: {
+            getContext: () => ({}), addAlert: (a) => { world.alerts.push(a); return a; }, wasRecentlySent: () => false,
+            addNavigationEntry() {}
+        },
+        llm: { isConnected: () => true, processAlert: () => new Promise(() => {}), generateDualOutput: async () => { world.llm = (world.llm || 0) + 1; return { speech: 'cause', text: 'cause' }; } },
+        voice: {
+            speak: (text, o = {}) => { said.push([text, o.priority]); },
+            announce: (text, priority) => { said.push([text, priority]); }
+        },
+        configManager: new ConfigManager(app, { language: 'en' }),
+        logbookManager: { logAnalysis: async (type, data) => { logged.push([type, data]); } }
+    });
+    t.after(() => Object.values(brain.timers).forEach(timer => clearInterval(timer)));
+    brain.state.started = true;
+    brain.state.mode = 'sailing';
+    brain.modeManager.setMode('sailing', 'user');
+    return { brain, world, said, logged };
+};
+
+test('an alarm is said at once with its priority, even behind an alert the AI is rewording', async (t) => {
+    const { brain, world, said } = setup(t);
+    world.notifications = [
+        { path: 'notifications.weather.fog', state: 'alert', message: 'Fog' },
+        { path: 'notifications.navigation.anchor.drag', state: 'emergency', message: 'Anchor dragging' }
+    ];
+    brain.checkAlerts();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepStrictEqual(said, [['Alert: Anchor dragging', 'critical']]);
+});
+
+test('collision danger: everything said is text', async (t) => {
+    const { brain, world, said } = setup(t);
+    const heading = (value) => ({ value });
+    world.vessel = { navigation: { position: { latitude: 46, longitude: -2 }, speedOverGround: 3, courseOverGroundTrue: 0 } };
+    world.vessels = { other: { name: 'OTHER', navigation: {
+        position: { value: { latitude: 46.01, longitude: -2 } }, speedOverGround: heading(3), courseOverGroundTrue: heading(Math.PI)
+    } } };
+    await brain.checkAIS();
+    assert.strictEqual(said.length, 1);
+    assert.strictEqual(typeof said[0][0], 'string');
+    assert.strictEqual(said[0][1], 'critical');
+});
+
+test('depth: said when it gets worse, in the crew\'s language, without flapping', async (t) => {
+    const { brain, world, said } = setup(t, { alerts: { depthWarn: 4, depthAlarm: 2 } });
+    for (const depth of [5, 3.9, 4.1, 3.9, 1.9, 2.1, 1.9, 3, 5]) {
+        world.vessel = { environment: { depth: { belowKeel: depth } } };
+        await brain.checkDepthSafety();
+    }
+    assert.deepStrictEqual(said.map(s => s[1]), ['high', 'critical']);
+    assert.match(said[0][0], /Shallow water, 3\.9/);
+    assert.strictEqual(brain.state.depthAlertLevel, null);
+});
+
+test('weather: said first, then only when it gets worse and not more than every half hour', (t) => {
+    const { brain } = setup(t);
+    const weather = (force) => ({ assessment: { beaufort: { force }, alerts: [] } });
+    const t0 = Date.now();
+    const minutes = (m) => t0 + m * 60_000;
+    assert.ok(brain.shouldAnnounceWeather(weather(3), t0));
+    assert.ok(!brain.shouldAnnounceWeather(weather(3), minutes(40)));
+    assert.ok(brain.shouldAnnounceWeather(weather(5), minutes(45)));
+    assert.ok(!brain.shouldAnnounceWeather(weather(6), minutes(50)), 'too soon');
+    assert.ok(brain.shouldAnnounceWeather(weather(6), minutes(80)), 'but not forgotten');
+    assert.ok(!brain.shouldAnnounceWeather(weather(4), minutes(120)));
+});
+
+test('a lasting battery problem is reported and explained once', async (t) => {
+    const { brain, world, said, logged } = setup(t);
+    world.vessel = { electrical: { batteries: { house: { voltage: 11.5, current: null } } } };
+    for (let i = 0; i < 5; i++) await brain.checkFailures();
+    assert.deepStrictEqual([world.alerts.length, logged.length, world.llm, said.length], [1, 1, 1, 2]);
+});
+
+test('anchored without a position: the crew is told, and the alarm arms once it comes', (t) => {
+    const { brain, world, said } = setup(t);
+    brain.updateMode('anchored');
+    assert.match(said[0][0], /not armed/);
+    world.position = { value: { latitude: 46, longitude: -2 }, timestamp: new Date().toISOString() };
+    brain.checkModeTransition();
+    assert.ok(brain.anchorPlugin.isDropped());
+    brain.anchorPlugin.anchorAlarm.stop();
+});
+
+test('anchor raised with the engine running: motoring', (t) => {
+    const { brain, world } = setup(t);
+    brain.state.mode = 'anchored';
+    world.vessel = { propulsion: { main: { revolutions: 20 } } };
+    brain.anchorPlugin._triggerModeChange('sailing');
+    assert.strictEqual(brain.state.mode, 'motoring');
+});
+
+test('logbook statistics do not depend on the order of the entries', (t) => {
+    const { brain } = setup(t);
+    const entry = (hour, log, hours) => ({ datetime: `2026-07-04T${hour}:00:00Z`, log, engine: { hours } });
+    const newestFirst = [entry('18', 1050, 12), entry('12', 1030, 11), entry('08', 1010, 10)];
+    const stats = brain.calculateLogbookStatistics(newestFirst);
+    assert.deepStrictEqual([stats.totalDistance, stats.engineHours], [40, 2]);
+    assert.ok(stats.entryFrequency > 0);
+});
+
+test('unknown battery values are not a critical battery', (t) => {
+    const { brain } = setup(t);
+    assert.strictEqual(brain.getBatteryStatus(null, null), 'unknown');
+    assert.strictEqual(brain.getBatteryStatus(12.7, null), 'good');
+});

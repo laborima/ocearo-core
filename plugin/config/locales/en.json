@@ -296,7 +296,8 @@
     "engine": "Engine alert: {value}",
     "temperature": "Temperature alert: {value}",
     "no_alerts": "No active alerts",
-    "count": "{count} active alerts"
+    "count": "{count} active alerts",
+    "message": "Alert: {message}"
   },
   "tides": {
     "high": "High tide",
@@ -365,15 +366,27 @@
       "gybe": "Gybe recommended. Target heading {heading}°.",
       "strong_wind": "Strong wind, {speed} knots. Check reefs and stability.",
       "approaching_mark": "Approaching the mark. Prepare the tack or gybe and plan the rounding."
-    }
+    },
+    "missing_data": "Wind, heading or position is missing for tactical advice."
   },
   "route": {
     "no_destination": "No destination set.",
-    "no_position": "Current position unknown."
+    "no_position": "Current position unknown.",
+    "planned": "Destination {distance} nautical miles away, bearing {bearing} degrees, about {hours} hours."
   },
   "anchor": {
     "depthAtLowWater": "At anchor: at low water around {time}, only about {depth} metres will remain. Check the scope and swinging room.",
     "depthLow": "At anchor: shallow water, {depth} metres.",
-    "depthAlarm": "Anchor alarm: only {depth} metres of water left."
+    "depthAlarm": "Anchor alarm: only {depth} metres of water left.",
+    "dragging": "Anchor dragging! Boat {distance} metres from the anchor, limit {limit} metres.",
+    "nearLimit": "Anchor watch: {distance} metres from the anchor, close to the {limit} metre limit.",
+    "positionLost": "Anchor alarm blind: no GPS position for {seconds} seconds.",
+    "stillDeployed": "The anchor is still down: the anchor watch goes on.",
+    "notArmed": "Warning: no GPS position, the anchor alarm is not armed.",
+    "armed": "GPS position received: the anchor alarm is armed."
+  },
+  "depth": {
+    "warn": "Shallow water, {depth} metres. Get ready to raise the keel and leave the area.",
+    "alarm": "Depth alarm, {depth} metres. Raise the keel and leave the area."
   }
 }

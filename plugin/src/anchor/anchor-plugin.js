@@ -20,19 +20,27 @@
 const AnchorState = require('./anchor-state');
 const AnchorAlarm = require('./anchor-alarm');
 
+/** An older position is not used to place the anchor */
+const POSITION_MAX_AGE_MS = 60000;
+
 class AnchorPlugin {
     /**
      * @param {object} app       Signal K app object
      * @param {string} pluginId
      * @param {object} config    plugin configuration
+     * @param {object} [cm]      ConfigManager, for messages in the crew's language
      */
-    constructor(app, pluginId, config) {
+    constructor(app, pluginId, config, cm) {
         this.app = app;
         this.pluginId = pluginId;
         this.config = config || {};
 
-        this.anchorState = new AnchorState(app);
-        this.anchorAlarm = new AnchorAlarm(app, this.anchorState, pluginId);
+        const options = this.config.anchor || {};
+        this.anchorState = new AnchorState(app, options.defaultRadius);
+        this.anchorAlarm = new AnchorAlarm(app, this.anchorState, pluginId, {
+            ...options,
+            t: cm ? (key, vars) => cm.t(key, vars) : undefined
+        });
 
         /** Callback invoked when mode should change (set by brain) */
         this._onModeChangeCb = null;
@@ -162,8 +170,7 @@ class AnchorPlugin {
         // ── DROP ──────────────────────────────────────────────────────────────
         route('post', '/navigation/anchor/drop', async function (req, res) {
             try {
-                const position = await this._getCurrentPosition();
-                if (!position) {
+                if (!this.dropHere()) {
                     return res.status(422).json({
                         state: 'FAILED',
                         statusCode: 422,
@@ -171,24 +178,17 @@ class AnchorPlugin {
                     });
                 }
 
-                this.anchorState.drop(position);
-                this.anchorAlarm.clearTrack();
-                this.anchorAlarm.start();
-                this.anchorAlarm.publishAnchorData();
-
                 // Switch brain mode to 'anchored'
                 this._triggerModeChange('anchored');
-
-                this.app.debug(`Anchor dropped at ${position.latitude.toFixed(5)}, ${position.longitude.toFixed(5)}`);
 
                 res.json({
                     state: 'COMPLETED',
                     statusCode: 200,
-                    position,
+                    position: this.anchorState.position,
                     anchorState: this.anchorState.snapshot()
                 });
             } catch (err) {
-                this.app.error('Anchor drop error:', err.message);
+                this.app.error(`Anchor drop error: ${err.message}`);
                 res.status(500).json({ state: 'FAILED', statusCode: 500, message: err.message });
             }
         });
@@ -250,43 +250,49 @@ class AnchorPlugin {
             }
 
             try {
-                const vesselPos = await this._getCurrentPosition();
+                const vesselPos = this._readPosition();
+                if (!vesselPos) {
+                    return res.status(422).json({
+                        state: 'FAILED',
+                        statusCode: 422,
+                        message: 'No vessel position available — cannot place the anchor'
+                    });
+                }
+                const wasMonitoring = this.anchorState.isMonitoring();
                 const anchorPos = this._calculateAnchorPosition(vesselPos, rode, depth);
 
+                if (!wasMonitoring) {
+                    this.anchorState.drop(anchorPos);
+                    this.anchorAlarm.clearTrack();
+                }
                 this.anchorState.setRode(rode, depth);
-                this.anchorState.reposition(anchorPos || vesselPos);
-                this.anchorState.confirmDropped(anchorPos || vesselPos);
+                this.anchorState.confirmDropped(anchorPos);
+                this.anchorAlarm.start();
                 this.anchorAlarm.publishAnchorData();
+                if (!wasMonitoring) this._triggerModeChange('anchored');
 
                 this.app.debug(`Anchor repositioned — rode ${rode}m, depth ${depth}m`);
 
                 res.json({
                     state: 'COMPLETED',
                     statusCode: 200,
-                    anchorPosition: anchorPos || vesselPos,
+                    anchorPosition: anchorPos,
                     rodeLength: rode,
                     anchorDepth: depth
                 });
             } catch (err) {
-                this.app.error('Anchor reposition error:', err.message);
+                this.app.error(`Anchor reposition error: ${err.message}`);
                 res.status(500).json({ state: 'FAILED', statusCode: 500, message: err.message });
             }
         });
 
         // ── RAISE ─────────────────────────────────────────────────────────────
         route('post', '/navigation/anchor/raise', function (req, res) {
-            this.anchorState.raise();
-            this.anchorAlarm.stop();
-            this.anchorAlarm.clearAnchorData();
-            this.anchorAlarm.clearTrack();
+            // Raised immediately (no windlass feedback in this implementation)
+            this.raiseHere();
 
-            // Confirm raised immediately (no windlass feedback in this implementation)
-            this.anchorState.confirmRaised();
-
-            // Switch brain mode back to 'sailing' (or 'motoring' if engine running)
+            // The brain turns this into 'motoring' when the engine runs
             this._triggerModeChange('sailing');
-
-            this.app.debug('Anchor raised');
 
             res.json({
                 state: 'COMPLETED',
@@ -304,8 +310,7 @@ class AnchorPlugin {
                 currentRadius: this.anchorAlarm.getCurrentRadius(),
                 rodeLength: this.anchorState.rodeLength,
                 droppedAt: this.anchorState.droppedAt,
-                dragging: this.anchorAlarm.getCurrentRadius() !== null &&
-                    this.anchorAlarm.getCurrentRadius() > this.anchorState.maxRadius
+                dragging: this.anchorAlarm.isDragging()
             });
         });
 
@@ -336,54 +341,66 @@ class AnchorPlugin {
     // ─────────────────────────────────────────────────────────────────────────
 
     /**
-     * Read the current vessel position from the SK data model.
-     * @returns {Promise<{latitude: number, longitude: number}|null>}
+     * Read the current vessel position from the SK data model. A position that
+     * is no longer updated is not where the boat is: it cannot place an anchor.
+     * @returns {{latitude: number, longitude: number}|null}
      */
-    async _getCurrentPosition() {
-        return this._readPosition();
-    }
-
     _readPosition() {
         try {
-            const pos = this.app.getSelfPath('navigation.position');
-            if (pos && pos.value) {
-                return { latitude: pos.value.latitude, longitude: pos.value.longitude };
-            }
-            if (pos && pos.latitude !== undefined) {
-                return { latitude: pos.latitude, longitude: pos.longitude };
-            }
-            return null;
+            const node = this.app.getSelfPath('navigation.position');
+            const pos = node?.value ?? node;
+            if (!AnchorState.isPosition(pos)) return null;
+            if (Date.now() - Date.parse(node.timestamp) > POSITION_MAX_AGE_MS) return null;
+            return { latitude: pos.latitude, longitude: pos.longitude };
         } catch (err) {
-            this.app.warn('Could not read vessel position:', err.message);
+            this.app.error(`Could not read vessel position: ${err.message}`);
             return null;
         }
+    }
+
+    _readAngle(path) {
+        const node = this.app.getSelfPath(path);
+        const value = node?.value ?? node;
+        return Number.isFinite(value) ? value : null;
+    }
+
+    /**
+     * Direction of the anchor seen from the boat, radians from true north.
+     * At anchor the bow points to it, so the heading is the best answer. The
+     * course over ground is only the GPS noise of a boat that swings: without
+     * a heading, keep the direction of the anchor already recorded.
+     * @returns {number|null}
+     */
+    _bearingToAnchor(vesselPos) {
+        const headingTrue = this._readAngle('navigation.headingTrue');
+        if (headingTrue !== null) return headingTrue;
+        const headingMagnetic = this._readAngle('navigation.headingMagnetic');
+        if (headingMagnetic !== null) {
+            return headingMagnetic + (this._readAngle('navigation.magneticVariation') ?? 0);
+        }
+        const anchor = this.anchorState.isMonitoring() ? this.anchorState.position : null;
+        if (!anchor) return null;
+        const north = anchor.latitude - vesselPos.latitude;
+        const east = (anchor.longitude - vesselPos.longitude) * Math.cos(vesselPos.latitude * Math.PI / 180);
+        return north === 0 && east === 0 ? null : Math.atan2(east, north);
     }
 
     /**
      * Estimate anchor position from vessel position, rode length and depth.
      * Uses a simple catenary approximation: horizontal scope ≈ √(rode² - depth²).
-     * The bearing is taken from the current COG (vessel is pointing into the wind/current).
+     * Without a usable direction the vessel position is kept.
      *
-     * @param {{ latitude, longitude }|null} vesselPos
+     * @param {{ latitude, longitude }} vesselPos
      * @param {number} rode    metres
      * @param {number} depth   metres
-     * @returns {{ latitude, longitude }|null}
+     * @returns {{ latitude, longitude }}
      */
     _calculateAnchorPosition(vesselPos, rode, depth) {
-        if (!vesselPos) return null;
-
         const horizontalScope = Math.sqrt(Math.max(0, rode * rode - depth * depth));
         if (horizontalScope < 1) return vesselPos;
 
-        // Read COG to determine direction anchor was dropped
-        let bearingRad = 0;
-        try {
-            const cog = this.app.getSelfPath('navigation.courseOverGroundTrue');
-            const cogVal = cog?.value ?? cog;
-            if (typeof cogVal === 'number') {
-                bearingRad = cogVal; // already in radians
-            }
-        } catch (e) { /* use 0 as fallback */ }
+        const bearingRad = this._bearingToAnchor(vesselPos);
+        if (bearingRad === null) return vesselPos;
 
         // Project vessel position forward by horizontalScope metres along bearing
         const R = 6371000;
@@ -415,7 +432,7 @@ class AnchorPlugin {
             try {
                 this._onModeChangeCb(mode);
             } catch (err) {
-                this.app.warn('AnchorPlugin mode change callback error:', err.message);
+                this.app.error(`AnchorPlugin mode change callback error: ${err.message}`);
             }
         }
     }

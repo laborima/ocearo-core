@@ -298,7 +298,9 @@ class ConfigManager {
 
         const sLow = s00 + (s01 - s00) * twaFrac;
         const sHigh = s10 + (s11 - s10) * twaFrac;
-        return Math.round((sLow + (sHigh - sLow) * twsFrac) * 10) / 10;
+        // Lighter than the table's first column: the boat slows with the wind
+        const lightAir = tws < twsArr[0] ? Math.max(0, tws) / twsArr[0] : 1;
+        return Math.round((sLow + (sHigh - sLow) * twsFrac) * lightAir * 10) / 10;
     }
 
     // ─────────── WIND / POINT OF SAIL CLASSIFICATION ───────────

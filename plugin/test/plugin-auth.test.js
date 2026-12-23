@@ -43,3 +43,13 @@ test('security turned off on the server: reads and writes pass', () => {
     assert.strictEqual(run(mw, { method: 'POST' }), 'next');
     assert.strictEqual(run(mw, { method: 'PUT' }), 'next');
 });
+
+test('Signal K 2.x principal: the crew writes, a read-only visitor only reads', () => {
+    const mw = authMiddleware(false);
+    const as = (permissions) => ({ skIsAuthenticated: true, skPrincipal: { identifier: 'x', permissions } });
+    assert.strictEqual(run(mw, { method: 'POST', ...as('admin') }), 'next');
+    assert.strictEqual(run(mw, { method: 'PUT', ...as('readwrite') }), 'next');
+    assert.strictEqual(run(mw, { method: 'GET', ...as('readonly') }), 'next');
+    assert.strictEqual(run(mw, { method: 'POST', ...as('readonly') }), 401);
+    assert.strictEqual(run(mw, { method: 'GET', skIsAuthenticated: false }), 401);
+});

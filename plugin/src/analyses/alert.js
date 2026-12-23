@@ -5,6 +5,9 @@
  * duplicates, enriches with LLM analysis, and decides speech priority.
  */
 
+/** Minutes before an alert that still holds is said again (see repeatMinutes). */
+const EMERGENCY_REPEAT_MINUTES = 2;
+const ROUTINE_REPEAT_MINUTES = 30;
 
 class AlertAnalyzer {
     constructor(app, config, llm, memory, cm) {
@@ -13,6 +16,9 @@ class AlertAnalyzer {
         this.llm = llm;
         this.memory = memory;
         this.cm = cm;
+
+        // Last time each alert was given: path → { at, level }
+        this._lastSent = new Map();
         
         // Signal K notification states, by severity
         this.severityLevels = {
@@ -59,6 +65,7 @@ class AlertAnalyzer {
                 this.app.debug(`Suppressing duplicate alert: ${alert.key}`);
                 return null;
             }
+            this._lastSent.set(alert.key, { at: Date.now(), level: this.severityLevels[alert.severity] });
             
             // Get context for enrichment
             const context = this.memory.getContext();
@@ -105,7 +112,7 @@ class AlertAnalyzer {
             // shape is still accepted
             message: notification.message || notification.value?.message || 'Alert',
             severity: notification.state || notification.severity || notification.value?.state || 'normal',
-            value: notification.value?.value,
+            value: notification.value?.value ?? null,
             timestamp: notification.timestamp || new Date().toISOString()
         };
     }
@@ -126,23 +133,43 @@ class AlertAnalyzer {
     }
 
     /**
-     * Check if alert should be suppressed
+     * Minutes before the same alert is given again. An emergency comes back
+     * until it is dealt with; an alarm follows the configured delay under way;
+     * the rest, and alarms alongside, half an hour.
      */
-    shouldSuppress(alert) {
-        // Check memory for recent similar alerts
-        const suppressMinutes = this.config.alerts?.suppressDuplicateMinutes || 30;
-        if (!this.memory || !alert.key) return false;
-        return this.memory.wasRecentlySent(alert.type, alert.key, suppressMinutes);
+    repeatMinutes(alert) {
+        const level = this.severityLevels[alert.severity] || 0;
+        if (level >= this.severityLevels.emergency) return EMERGENCY_REPEAT_MINUTES;
+        const configured = Number(this.config.alerts?.suppressionMinutes) || 5;
+        return level >= this.severityLevels.alarm && this.isUnderway()
+            ? configured
+            : Math.max(ROUTINE_REPEAT_MINUTES, configured);
     }
 
     /**
-     * Analyze alert with LLM
+     * Check if alert should be suppressed: given recently, and not getting worse
+     */
+    shouldSuppress(alert) {
+        if (!alert.key) return false;
+        const minutes = this.repeatMinutes(alert);
+        const last = this._lastSent.get(alert.key);
+        if (last) {
+            return this.severityLevels[alert.severity] <= last.level && Date.now() - last.at < minutes * 60_000;
+        }
+        // Given before a restart of the plugin
+        return !!this.memory?.wasRecentlySent(alert.type, alert.key, minutes);
+    }
+
+    /**
+     * Analyze alert with LLM. A warning or worse is said as it is, at once: a
+     * generation takes up to a minute on a Raspberry Pi.
      */
     async analyzeAlert(alert, vesselData, context) {
         const mode = this.config.alertMode || 'smart';
         
-        if (mode === 'basic') {
-            return this.getBasicAlertMessage(alert);
+        if (mode === 'basic' || this.severityLevels[alert.severity] >= this.severityLevels.warn) {
+            const message = this.getBasicAlertMessage(alert);
+            return { speech: message, text: message };
         }
         
         if (mode === 'smart' || mode === 'verbose') {
@@ -150,7 +177,7 @@ class AlertAnalyzer {
                 const result = await this.llm.processAlert(alert, vesselData, context);
                 return result;
             } catch (error) {
-                this.app.error('LLM analysis failed, using basic message:', error);
+                this.app.debug(`LLM analysis failed, using basic message: ${error.message}`);
                 const fallback = this.getBasicAlertMessage(alert);
                 return { speech: fallback, text: fallback };
             }
@@ -160,23 +187,24 @@ class AlertAnalyzer {
     }
 
     /**
-     * Get basic alert message
+     * Get basic alert message: what the sensor says, else what its type means
      */
     getBasicAlertMessage(alert) {
-        const typeKey = `alerts.${alert.type}`;
-        const localizedMessage = this.cm.t(typeKey, {
-            value: alert.value,
-            message: alert.message
-        });
+        const message = alert.message && alert.message !== 'Alert' ? alert.message : null;
+        const hasValue = alert.value !== undefined && alert.value !== null;
+        const value = Number.isFinite(alert.value) ? Math.round(alert.value * 10) / 10 : alert.value;
 
-        if (localizedMessage === typeKey) {
-            return this.cm.t('alerts.generic', {
-                message: alert.message,
-                value: alert.value
-            });
+        if (message) {
+            return hasValue
+                ? this.cm.t('alerts.generic', { message, value })
+                : this.cm.t('alerts.message', { message });
         }
 
-        return localizedMessage;
+        const typeKey = `alerts.${alert.type}`;
+        const typed = hasValue ? this.cm.t(typeKey, { value }) : typeKey;
+        return typed === typeKey
+            ? this.cm.t('alerts.message', { message: String(alert.type).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase() })
+            : typed;
     }
 
     /**
@@ -211,7 +239,7 @@ class AlertAnalyzer {
     shouldSpeak(alert) {
         const mode = this.config.alertMode || 'smart';
 
-        if (mode === 'silent') {
+        if (mode === 'silent' || this.config.alerts?.speakAlarms === false) {
             return false;
         }
 

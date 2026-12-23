@@ -11,6 +11,9 @@
  * - LLM-powered anomaly detection
  */
 
+/** A problem that lasts is reported again after this long. */
+const REMINDER_MS = 30 * 60 * 1000;
+
 class FailurePredictor {
     constructor(app, config, llm, cm) {
         this.app = app;
@@ -32,14 +35,13 @@ class FailurePredictor {
             }
         };
 
-        this.history = {
-            engineTemp: [],
-            batteryVoltage: []
-        };
+        // The problems last reported, so a lasting one is not reported every minute
+        this._reported = { situation: '', at: 0 };
     }
 
     /**
-     * Analyze systems for potential failures
+     * Analyze systems for potential failures. `isNew` is true when the set of
+     * problems changed, or every half hour while it stays the same.
      * @param {object} vesselData Current vessel data
      * @returns {object} Failure prediction analysis
      */
@@ -53,29 +55,35 @@ class FailurePredictor {
 
             const hasRisks = issues.length > 0 || warnings.length > 0;
             
-            let expertAdvice = [];
-            let llmAnalysis = null;
-
-            if (hasRisks) {
-                expertAdvice = this._generateExpertAdvice(issues, warnings);
-                
-                if (this.config.sailing?.useLLMAnalysis !== false && this.llm.isConnected()) {
-                    llmAnalysis = await this.generateFailureAnalysis(vesselData, issues, warnings);
-                }
-            }
+            const situation = [...issues, ...warnings].map(i => `${i.system}:${i.type}`).sort().join(',');
+            const isNew = hasRisks && (situation !== this._reported.situation ||
+                Date.now() - this._reported.at >= REMINDER_MS);
+            if (isNew || !hasRisks) this._reported = { situation, at: Date.now() };
 
             return {
                 status: hasRisks ? 'at_risk' : 'healthy',
+                situation,
+                isNew,
                 issues,
                 warnings,
-                expertAdvice,
-                analysis: llmAnalysis,
+                expertAdvice: hasRisks ? this._generateExpertAdvice(issues, warnings) : [],
+                analysis: null,
                 timestamp: new Date().toISOString()
             };
         } catch (error) {
-            this.app.error('Failure prediction analysis failed:', error);
+            this.app.error(`Failure prediction analysis failed: ${error.message}`);
             return this.getFallbackAnalysis();
         }
+    }
+
+    /**
+     * Probable cause and first action, written by the LLM. Slow: only for a
+     * situation the crew has just been told about.
+     * @returns {Promise<{speech: string, text: string}|null>}
+     */
+    async explain(vesselData, { issues, warnings }) {
+        if (this.config.sailing?.useLLMAnalysis === false || !this.llm.isConnected()) return null;
+        return this.generateFailureAnalysis(vesselData, issues, warnings);
     }
 
     _checkElectricalSystems(vesselData, issues, warnings) {
@@ -83,7 +91,7 @@ class FailurePredictor {
 
         for (const [id, battery] of Object.entries(vesselData.electrical.batteries)) {
             // Check voltage
-            if (battery.voltage !== undefined) {
+            if (Number.isFinite(battery.voltage)) {
                 if (battery.voltage < this.thresholds.battery.minVoltage) {
                     issues.push({ system: `battery_${id}`, type: 'low_voltage', value: battery.voltage });
                 } else if (battery.voltage < this.thresholds.battery.minVoltage + 0.4) {
@@ -92,12 +100,12 @@ class FailurePredictor {
             }
 
             // Check discharge rate
-            if (battery.current !== undefined && battery.current < this.thresholds.battery.rapidDischargeA) {
+            if (Number.isFinite(battery.current) && battery.current < this.thresholds.battery.rapidDischargeA) {
                 warnings.push({ system: `battery_${id}`, type: 'rapid_discharge', value: battery.current });
             }
 
             // Check time to empty
-            if (battery.capacity?.timeToEmpty !== undefined && battery.capacity.timeToEmpty < this.thresholds.battery.criticalTimeToEmpty) {
+            if (Number.isFinite(battery.capacity?.timeToEmpty) && battery.capacity.timeToEmpty < this.thresholds.battery.criticalTimeToEmpty) {
                 issues.push({ system: `battery_${id}`, type: 'critical_time_to_empty', value: battery.capacity.timeToEmpty });
             }
         }
@@ -108,7 +116,7 @@ class FailurePredictor {
 
         for (const [id, engine] of Object.entries(vesselData.propulsion)) {
             // Temperature check
-            if (engine.temperature !== undefined) {
+            if (Number.isFinite(engine.temperature)) {
                 if (engine.temperature > this.thresholds.engine.maxTemp) {
                     issues.push({ system: `engine_${id}`, type: 'overheating', value: engine.temperature });
                 } else if (engine.temperature > this.thresholds.engine.maxTemp - 5) {
@@ -118,12 +126,12 @@ class FailurePredictor {
 
             // Oil pressure check: no pressure is normal with the engine stopped
             const running = Number(engine.revolutions) > 0 || ['started', 'running'].includes(engine.state);
-            if (running && engine.oilPressure !== undefined && engine.oilPressure < this.thresholds.engine.minOilPressure) {
+            if (running && Number.isFinite(engine.oilPressure) && engine.oilPressure < this.thresholds.engine.minOilPressure) {
                 issues.push({ system: `engine_${id}`, type: 'low_oil_pressure', value: engine.oilPressure });
             }
 
             // Service interval check
-            if (engine.runTime !== undefined) {
+            if (Number.isFinite(engine.runTime)) {
                 const hoursSinceService = (engine.runTime % this.thresholds.engine.serviceInterval) / 3600;
                 if (hoursSinceService > 90) { // Warning 10 hours before service
                     warnings.push({ system: `engine_${id}`, type: 'service_due_soon', value: hoursSinceService });
@@ -204,6 +212,8 @@ class FailurePredictor {
     getFallbackAnalysis() {
         return {
             status: 'unknown',
+            situation: '',
+            isNew: false,
             issues: [],
             warnings: [],
             expertAdvice: [],
