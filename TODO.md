@@ -1,6 +1,7 @@
-# TODO
+# To do
 
-## Idées pour plus tard (2026-11-15)
+Ideas from 2026-11-15:
 
-- Voix plus fluide : tester une voix Piper « medium/high » ou un TTS neuronal plus naturel (ex. Kokoro) en mesurant la latence sur le Pi 5 ; garder Piper en repli.
-- IA plus légère : comparer sur le Pi llama3.2:1b à d'autres petits modèles (Qwen 2.5 / Qwen 3 0,6–1,7 B, Gemma 3 1B…) sur la latence et la qualité des briefings.
+- **Smoother voice**: try a "medium/high" Piper voice or a more natural neural voice, measuring the delay on the Raspberry Pi 5; keep Piper as the fallback.
+- **Lighter AI**: compare llama3.2:1b on the Pi with other small models (Qwen 2.5 / Qwen 3 0.6–1.7 B, Gemma 3 1B…) for delay and quality of the briefings.
+- **Passage planning engine**: see the [specification in ocearo-ui](https://github.com/laborima/ocearo-ui/blob/feature/voyage-planning/docs/specs/voyage-planning.md).
