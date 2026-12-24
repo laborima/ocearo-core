@@ -44,6 +44,8 @@ Every 15 seconds, for every AIS target in range: closest point of approach (CPA)
 
 - **Who gives way:** overtaking (rule 13), the hierarchy of vessels (rule 18: sailing, fishing, restricted in her ability to manoeuvre — from the AIS status, then the ship type; a yacht motor-sailing is power-driven), two sailing vessels (rule 12: tacks from the true wind, windward boat), head-on (rule 14) and crossing (rule 15).
 - **What to do, spoken:** give way early and pass astern (rule 16); hold course and speed, be ready, then act when the other vessel does not (rule 17); in restricted visibility nobody stands on (rule 19).
+- **A vessel of unknown status** — no status, no ship type, or a pleasure craft that reports neither sail nor engine — is never counted on to keep clear, and never answered with a turn to port.
+- **Distress beacons** (AIS-SART, MOB, EPIRB) are an alarm of their own, at any range and in every mode, at anchor included; a beacon under test is not announced.
 - Announced again at once when the required action becomes more urgent; one logbook entry per target and situation.
 - An aid to the watch, never a decision: narrow channels and traffic separation schemes (rules 9–10) are not modelled.
 

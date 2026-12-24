@@ -91,3 +91,37 @@ for (const nudgeFirst of [false, true]) {
         assert.strictEqual(commander.status().lastError, 'refused');
     });
 }
+
+test('a hold the pilot did not take is said, whether refused at once or later; an overtaken one is not', async () => {
+    const said = [];
+    const withHold = (commander) => {
+        const controller = setup(commander);
+        controller._onHoldFailed = (message) => said.push(message);
+        return controller;
+    };
+    const hold = (controller) => controller._send('holdHeading', () => controller.commander.holdCurrentHeading(), { force: true });
+
+    await hold(withHold({ holdCurrentHeading: async () => { throw new Error('refused'); } }));
+    assert.deepStrictEqual(said, ['refused']);
+
+    const slow = deferred();
+    const controller = withHold({ holdCurrentHeading: () => slow.promise, disengage: ok });
+    const pending = hold(controller);
+    await controller._dispatch('disengage');
+    slow.reject(new Error('too late'));
+    await pending;
+    assert.deepStrictEqual(said, ['refused']);
+
+    // Accepted, then refused: the callback set by the controller itself
+    let answer;
+    const app = {
+        debug() {}, error() {}, getDataDirPath: () => '/nonexistent',
+        getSelfPath: path => (path === HEADING ? seenAt(1.2, 100) : undefined),
+        putSelfPath: async (path, value, cb) => { answer = cb; return { state: 'PENDING', statusCode: 202 }; }
+    };
+    const real = new ControllerManager(app, { controller: { enabled: false }, onHoldFailed: (m) => said.push(m) });
+    await hold(real);
+    answer({ state: 'COMPLETED', statusCode: 400, message: 'no confirmation' });
+    assert.strictEqual(said.length, 2);
+    assert.match(said[1], /no confirmation/);
+});

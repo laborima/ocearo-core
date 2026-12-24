@@ -28,6 +28,10 @@ const DEPTH_HYSTERESIS_M = 0.3;
 /** Least time between two weather announcements, and between two weather log entries. */
 const WEATHER_REPEAT_MS = 30 * 60 * 1000;
 
+/** A distress beacon is said this many times, this far apart */
+const DISTRESS_REPEATS = 3;
+const DISTRESS_REPEAT_MS = 2 * 60_000;
+
 /** Signal K notification states → voice priorities. */
 const VOICE_PRIORITY = { emergency: 'critical', alarm: 'high' };
 
@@ -146,6 +150,9 @@ class OrchestratorBrain {
         // De-duplication of spoken recommendations: key → { signature, ts }.
         // Avoids repeating the same advice every analysis cycle (e.g. every 120 s).
         this._spokenLog = new Map();
+
+        // Distress beacons being received: mmsi → { at, said, located }
+        this._distress = new Map();
         this._announceRepeatMs = (config.alerts?.suppressionMinutes ?? 5) * 60_000;
 
         // Logbook memory — persistent context loaded from logbook on startup
@@ -377,6 +384,9 @@ class OrchestratorBrain {
             this.dndTimer = null;
         }
         
+        // Nobody would clear these alarms any more
+        this._checkDistressBeacons([]);
+
         // Stop anchor plugin
         this.anchorPlugin.stop();
 
@@ -724,6 +734,7 @@ class OrchestratorBrain {
 
         try {
             const vesselData = this.signalkProvider.getVesselData();
+            this._checkDistressBeacons(this.aisAnalyzer.findDistressBeacons(vesselData));
             const result = this.aisAnalyzer.checkCollisionRisks(vesselData);
 
             this.state.aisTargetsInRange = result.totalInRange;
@@ -818,6 +829,45 @@ class OrchestratorBrain {
         }
     }
 
+
+    /**
+     * A distress beacon is an alarm of its own: whatever the range, the risk of
+     * collision or the mode, at anchor and alongside included. Repeated every
+     * two minutes, three times, and again if it comes back after a silence.
+     * @param {Array} beacons  AISAnalyzer.findDistressBeacons()
+     */
+    _checkDistressBeacons(beacons) {
+        const now = Date.now();
+        const active = beacons.filter(b => !b.test);
+        const pathOf = (mmsi) => `notifications.${this.config.pluginId || 'ocearo-core'}.distress.${mmsi.replace(/\D+/g, '') || 'beacon'}`;
+
+        for (const [mmsi] of this._distress) {
+            if (active.some(b => b.mmsi === mmsi)) continue;
+            this.signalkProvider.writePath(pathOf(mmsi), null);
+            this._distress.delete(mmsi);
+        }
+
+        for (const beacon of active) {
+            const known = this._distress.get(beacon.mmsi);
+            // Its position often comes after the first message: said at once then
+            const located = beacon.range !== null;
+            const newlyLocated = known && located && !known.located;
+            if (known && !newlyLocated && (known.said >= DISTRESS_REPEATS || now - known.at < DISTRESS_REPEAT_MS)) continue;
+
+            const written = this.cm.t(located ? 'ais.alert.distress_beacon' : 'ais.alert.distress_beacon_no_position',
+                { name: beacon.name, distance: beacon.range, bearing: beacon.bearing });
+            this._distress.set(beacon.mmsi, { at: now, said: (known?.said || 0) + 1, located: located || !!known?.located });
+            this.signalkProvider.writePath(pathOf(beacon.mmsi), {
+                state: 'emergency', message: written, method: ['visual', 'sound'],
+                timestamp: new Date(now).toISOString(),
+                ...(beacon.position && { position: beacon.position })
+            });
+            this.voice.announce(textUtils.cleanForTTS(written, this.cm.language || 'en'), 'critical', { safety: true });
+            if (!known) {
+                this.logAnalysisToLogbook('safety', { summary: written, confidence: 0.95, aisTarget: beacon.name });
+            }
+        }
+    }
 
     /**
      * Check for and process alerts

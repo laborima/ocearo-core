@@ -113,6 +113,11 @@ class ControllerManager {
         this.config = this._mergeConfig(DEFAULT_CONFIG, options.controller);
 
         this.commander = new AutopilotCommander(app);
+        this.commander.onLateRefusal = (label, message) => {
+            if (label === 'holdCurrentHeading') this._reportHoldFailure(message);
+        };
+        /** Called when the pilot did not take the hold: the boat may still be turning */
+        this._onHoldFailed = options.onHoldFailed || null;
         this.device = new GamepadDevice(app);
 
         /** Raw input state, indexed by joydev button/axis number. */
@@ -510,6 +515,20 @@ class ControllerManager {
     }
 
     /**
+     * The stick was let go and the pilot did not take the heading: it may still
+     * be turning to its last target, and nobody is looking at a screen.
+     * @param {string} message
+     */
+    _reportHoldFailure(message) {
+        this._lastError = message;
+        try {
+            this._onHoldFailed?.(message);
+        } catch (err) {
+            this.app.error(`Controller: hold failure not announced — ${err.message}`);
+        }
+    }
+
+    /**
      * One steering tick: integrate the requested turn rate and send a 1° nudge
      * each time a whole degree has built up. Integrating rather than sending one
      * command per tick keeps a gentle stick input to a trickle of commands
@@ -609,8 +628,11 @@ class ControllerManager {
                 this.app.debug(`Controller: ${action} accepted by the autopilot`);
             })
             .catch(err => {
-                if (this._latestCommand === command) this._lastError = err.message;
                 this.app.debug(`Controller: ${action} failed — ${err.message}`);
+                // Overtaken by a newer command: its outcome no longer matters
+                if (this._latestCommand !== command) return;
+                this._lastError = err.message;
+                if (action === 'holdHeading') this._reportHoldFailure(err.message);
             })
             .finally(() => {
                 clearTimeout(timer);

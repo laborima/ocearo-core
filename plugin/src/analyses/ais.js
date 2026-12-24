@@ -38,7 +38,7 @@ const motionOf = (sog, cog) => {
 /** How urgent each action is: a more urgent one is announced at once */
 const ACTION_URGENCY = {
     stand_on: 0, give_way_slow: 1, give_way_astern: 1, give_way_starboard: 1, head_on_starboard: 2,
-    restricted_visibility: 2, stand_on_ready: 2, stand_on_act: 3,
+    restricted_visibility: 2, unknown_caution: 1, stand_on_ready: 2, stand_on_act: 3,
 };
 
 /** Risk ordering for sorting targets (most dangerous first) */
@@ -194,13 +194,50 @@ class AISAnalyzer {
     }
 
     /**
+     * Distress beacons heard lately, at any range and with or without a
+     * position: a person overboard sends none until the beacon has a GPS fix.
+     * @param {object} ownVessel  Own vessel data
+     * @returns {Array<{ mmsi, name, position, range: number|null, bearing: number|null, test: boolean }>}
+     */
+    findDistressBeacons(ownVessel) {
+        const ownPos = this._extractPosition(ownVessel);
+        const selfId = this._getSelfId();
+        const beacons = [];
+        for (const [id, vessel] of Object.entries(this._getOtherVessels() || {})) {
+            if (id === selfId) continue;
+            const navState = this._extractNestedValue(vessel, 'navigation.state');
+            if (!colregs.isDistressBeacon({ mmsi: id, navState })) continue;
+
+            const heard = Math.max(...['position', 'state', 'speedOverGround', 'courseOverGroundTrue']
+                .map(key => Date.parse(vessel.navigation?.[key]?.timestamp) || 0));
+            if (heard > 0 && Date.now() - heard > TARGET_MAX_AGE_MS) continue;
+
+            const pos = this._extractNestedValue(vessel, 'navigation.position');
+            const position = Number.isFinite(pos?.latitude) && Number.isFinite(pos?.longitude)
+                ? { latitude: pos.latitude, longitude: pos.longitude } : null;
+            const located = position && ownPos;
+            const name = this._extractNestedValue(vessel, 'name');
+            beacons.push({
+                mmsi: id,
+                name: typeof name === 'string' && name ? name : `MMSI ${id.split(':').pop()}`,
+                position,
+                range: located ? Math.round(this._distanceNM(ownPos, position) * 100) / 100 : null,
+                bearing: located ? Math.round(this._bearing(ownPos, position)) % 360 : null,
+                test: colregs.isBeaconTest({ navState })
+            });
+        }
+        return beacons;
+    }
+
+    /**
      * Get the most dangerous targets that need announcement.
      * @param {object} ownVessel Own vessel data
      * @returns {{targets: Array, speech: string|null, alerts: Array}}
      */
     checkCollisionRisks(ownVessel) {
         const allTargets = this.analyzeTargets(ownVessel);
-        const dangerous = allTargets.filter(t => t.risk === 'danger' || t.risk === 'caution');
+        const dangerous = allTargets.filter(t => (t.risk === 'danger' || t.risk === 'caution')
+            && t.category !== 'distress');      // has its own alarm (findDistressBeacons)
         const alerts = [];
 
         for (const target of dangerous) {
@@ -255,11 +292,6 @@ class AISAnalyzer {
      * @returns {string}       Alert message
      */
     _buildAlertMessage(target) {
-        if (target.category === 'distress') {
-            return this.cm.t('ais.alert.distress_beacon', {
-                name: target.name, distance: target.range, bearing: target.bearing
-            });
-        }
         const params = {
             name: target.name, distance: target.range,
             cpa: target.cpa, tcpa: Math.round(target.tcpa),

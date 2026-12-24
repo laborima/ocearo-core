@@ -46,6 +46,8 @@ class AutopilotCommander {
      */
     constructor(app) {
         this.app = app;
+        /** Called with (label, message) when a command first accepted is refused later */
+        this.onLateRefusal = null;
 
         this._channel = CHANNEL.UNKNOWN;
         this._lastError = null;
@@ -203,6 +205,7 @@ class AutopilotCommander {
                 if (update?.state === 'COMPLETED' && update.statusCode >= 400 && latest()) {
                     this._lastError = update.message || `PUT ${path} rejected (${update.statusCode})`;
                     this.app.debug(`Autopilot: ${label} not confirmed — ${this._lastError}`);
+                    this.onLateRefusal?.(label, this._lastError);
                 }
             });
         } catch (err) {

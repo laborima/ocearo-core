@@ -281,7 +281,11 @@ module.exports = function(app) {
                 components.voice.start();
 
                 app.debug('Initializing Controller Manager...');
-                components.controller = new ControllerManager(app, options || {});
+                components.controller = new ControllerManager(app, {
+                    ...options,
+                    onHoldFailed: () => components.voice?.announce(
+                        components.configManager.t('controller.holdFailed'), 'critical', { safety: true })
+                });
                 components.controller.start();
 
                 app.debug('Initializing Bathymetry Manager...');

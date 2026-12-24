@@ -37,6 +37,7 @@ class AnchorState {
             anchorDepth: null,    // metres — water depth at drop point
             droppedAt: null,      // ISO timestamp
             raisedAt: null,       // ISO timestamp
+            previous: null,       // placement before the last repositioning, to undo it
             depthAlerts: {}       // { warn, alarm }: depth alerts already given at this anchorage
         };
     }
@@ -66,6 +67,7 @@ class AnchorState {
         if (!Object.values(STATES).includes(out.state)) delete out.state;
         if (!isPosition(out.position)) out.position = null;
         if (!(Number.isFinite(out.maxRadius) && out.maxRadius > 0)) delete out.maxRadius;
+        if (!isPosition(out.previous?.position)) out.previous = null;
         const deployed = out.state === STATES.DROPPED || out.state === STATES.DROPPING;
         if (!deployed && !out.radiusChosen) delete out.maxRadius;
         if (deployed && !out.position) {
@@ -157,6 +159,7 @@ class AnchorState {
         this._state.droppedAt = new Date().toISOString();
         this._state.raisedAt = null;
         this._state.depthAlerts = {};
+        this._state.previous = null;
         this.save();
         this.app.debug('Anchor state → DROPPING');
     }
@@ -192,6 +195,7 @@ class AnchorState {
         this._state.position = null;
         this._state.rodeLength = null;
         this._state.anchorDepth = null;
+        this._state.previous = null;
         this.save();
         this.app.debug('Anchor state → RAISED');
     }
@@ -218,13 +222,34 @@ class AnchorState {
     }
 
     /**
-     * Reposition the recorded anchor position.
+     * Move the recorded anchor, keeping where it was so the crew can undo it.
      * @param {object} position  { latitude, longitude }
+     * @param {number} rodeLength  metres
+     * @param {number} anchorDepth metres
      */
-    reposition(position) {
-        this._state.position = { ...position };
+    reposition(position, rodeLength, anchorDepth) {
+        const { position: from, rodeLength: rode, anchorDepth: depth } = this._state;
+        this._state.previous = { position: from, rodeLength: rode, anchorDepth: depth };
+        Object.assign(this._state, { position: { ...position }, rodeLength, anchorDepth });
         this.save();
         this.app.debug('Anchor position updated');
+    }
+
+    /**
+     * Put the anchor back where it was before the last repositioning.
+     * @returns {boolean} false when there is nothing to undo
+     */
+    undoReposition() {
+        if (!this.isMonitoring() || !this._state.previous) return false;
+        Object.assign(this._state, this._state.previous, { previous: null });
+        this.save();
+        this.app.debug('Anchor repositioning undone');
+        return true;
+    }
+
+    /** @returns {boolean} */
+    get canUndo() {
+        return this.isMonitoring() && !!this._state.previous;
     }
 
     /**

@@ -29,7 +29,7 @@ const DEFAULTS = {
     extremeTcpaMin: 1.5
 };
 
-const atRisk = (t) => t.risk === 'danger' || t.risk === 'caution';
+const atRisk = (t) => (t.risk === 'danger' || t.risk === 'caution') && t.category !== 'distress';
 const keyOf = (t) => t.mmsi || t.target || t.name || 'unknown';
 
 class AisTrafficGate {
