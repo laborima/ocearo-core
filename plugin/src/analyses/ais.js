@@ -44,6 +44,9 @@ const ACTION_URGENCY = {
 /** Risk ordering for sorting targets (most dangerous first) */
 const RISK_ORDER = { danger: 0, caution: 1, watch: 2, safe: 3 };
 
+/** A distress beacon has no right of way to give or take */
+const NO_ADVICE = { situation: null, ownRole: null, rule: null, reason: null, action: null };
+
 class AISAnalyzer {
     /**
      * @param {object} app       SignalK app object
@@ -127,7 +130,7 @@ class AISAnalyzer {
                     rule: null,
                     reason: null,
                     action: null,
-                    category: colregs.targetCategory(target),
+                    category: colregs.isDistressBeacon(target) ? 'distress' : colregs.targetCategory(target),
                     position: tgtPos,
                     sog: target.sog,
                     cog: target.cog
@@ -143,7 +146,8 @@ class AISAnalyzer {
             const risk = this._classifyRisk(cpaResult.cpa, cpaResult.tcpa);
             const north = (tgtPos.latitude - ownPos.latitude) * 60 * NM;
             const east = (tgtPos.longitude - ownPos.longitude) * 60 * NM * Math.cos(ownPos.latitude * Math.PI / 180);
-            const advice = colregs.advise({
+            const distress = colregs.isDistressBeacon(target);
+            const advice = distress ? NO_ADVICE : colregs.advise({
                 own,
                 target: {
                     x: east, y: north, course: targetMotion.cog, speed: targetMotion.sog,
@@ -173,7 +177,7 @@ class AISAnalyzer {
                 rule: advice.rule,
                 reason: advice.reason,
                 action: advice.action,
-                category: colregs.targetCategory(target),
+                category: distress ? 'distress' : colregs.targetCategory(target),
                 position: tgtPos,
                 sog: target.sog,
                 cog: target.cog
@@ -251,6 +255,11 @@ class AISAnalyzer {
      * @returns {string}       Alert message
      */
     _buildAlertMessage(target) {
+        if (target.category === 'distress') {
+            return this.cm.t('ais.alert.distress_beacon', {
+                name: target.name, distance: target.range, bearing: target.bearing
+            });
+        }
         const params = {
             name: target.name, distance: target.range,
             cpa: target.cpa, tcpa: Math.round(target.tcpa),

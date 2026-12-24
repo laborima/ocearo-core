@@ -128,6 +128,8 @@ class ControllerManager {
         this._rudderAccumulator = 0;
         /** Guards against piling up PUTs when the pilot answers slowly. */
         this._commandInFlight = null;
+        /** The last command sent, answered or not: only its outcome is reported. */
+        this._latestCommand = null;
         this._commandTimeoutMs = COMMAND_TIMEOUT_MS;
 
         this._sources = {};
@@ -587,6 +589,7 @@ class ControllerManager {
         // command sent after it
         const command = Symbol(action);
         this._commandInFlight = command;
+        this._latestCommand = command;
         this._lastAction = action;
         this._lastActionAt = new Date().toISOString();
 
@@ -601,11 +604,12 @@ class ControllerManager {
 
         return Promise.race([run(), timeout])
             .then(() => {
-                this._lastError = null;
+                // A nudge that succeeds late must not hide a hold that failed
+                if (this._latestCommand === command) this._lastError = null;
                 this.app.debug(`Controller: ${action} accepted by the autopilot`);
             })
             .catch(err => {
-                this._lastError = err.message;
+                if (this._latestCommand === command) this._lastError = err.message;
                 this.app.debug(`Controller: ${action} failed — ${err.message}`);
             })
             .finally(() => {

@@ -34,6 +34,9 @@ const CHANNEL = {
     UNAVAILABLE: 'unavailable'
 };
 
+/** A heading older than this is not where the bow points any more. */
+const HEADING_MAX_AGE_MS = 5000;
+
 const DEG_TO_RAD = Math.PI / 180;
 const TWO_PI = Math.PI * 2;
 
@@ -48,6 +51,8 @@ class AutopilotCommander {
         this._lastError = null;
         this._lastCommand = null;
         this._lastCommandAt = null;
+        /** Number of the latest command: an older one must not overwrite its outcome */
+        this._commandId = 0;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -135,12 +140,21 @@ class AutopilotCommander {
      * pilot's command set offers to "stop turning and hold what we have".
      */
     async holdCurrentHeading() {
-        const heading = this.app.getSelfPath(`${HEADING_PATH}.value`);
-        if (typeof heading !== 'number') {
-            throw new Error('No magnetic heading on the bus — cannot hold the current heading');
+        const node = this.app.getSelfPath(HEADING_PATH);
+        const age = Date.now() - Date.parse(node?.timestamp);
+        // The last value of a compass that died would send the boat off somewhere else
+        const problem = !Number.isFinite(node?.value) ? 'No magnetic heading on the bus'
+            : !(age <= HEADING_MAX_AGE_MS) ? 'The magnetic heading is no longer updated'
+                : null;
+        if (problem) {
+            this._commandId++;
+            this._lastCommand = 'holdCurrentHeading';
+            this._lastCommandAt = new Date().toISOString();
+            this._lastError = `${problem} — cannot hold the current heading`;
+            throw new Error(this._lastError);
         }
 
-        return this._put(TARGET_HEADING_PATH, heading, 'holdCurrentHeading');
+        return this._put(TARGET_HEADING_PATH, node.value, 'holdCurrentHeading');
     }
 
     /**
@@ -169,6 +183,8 @@ class AutopilotCommander {
      * @param {string} label  human-readable command name, for diagnostics
      */
     async _put(path, value, label) {
+        const id = ++this._commandId;
+        const latest = () => id === this._commandId;
         this._lastCommand = label;
         this._lastCommandAt = new Date().toISOString();
 
@@ -180,11 +196,17 @@ class AutopilotCommander {
 
         let reply;
         try {
-            // The callback is only used for asynchronous progress updates; the
-            // returned promise carries the final outcome
-            reply = await this.app.putSelfPath(path, value, () => {});
+            // A pilot may answer PENDING first (Raymarine and Simrad do, while they
+            // wait for the bus to confirm): the promise then resolves at once, and
+            // a refusal only comes through the callback
+            reply = await this.app.putSelfPath(path, value, update => {
+                if (update?.state === 'COMPLETED' && update.statusCode >= 400 && latest()) {
+                    this._lastError = update.message || `PUT ${path} rejected (${update.statusCode})`;
+                    this.app.debug(`Autopilot: ${label} not confirmed — ${this._lastError}`);
+                }
+            });
         } catch (err) {
-            this._lastError = err.message;
+            if (latest()) this._lastError = err.message;
             throw err;
         }
 
@@ -197,12 +219,12 @@ class AutopilotCommander {
             // rejection means a handler did answer and simply refused this
             // command (typically "not in auto mode"), so the channel itself works.
             this._channel = statusCode === 405 ? CHANNEL.UNAVAILABLE : CHANNEL.OK;
-            this._lastError = message;
+            if (latest()) this._lastError = message;
             throw new Error(message);
         }
 
         this._channel = CHANNEL.OK;
-        this._lastError = null;
+        if (latest()) this._lastError = null;
         return reply;
     }
 }

@@ -127,3 +127,32 @@ test('AIS analysis: a fishing vessel ahead, spoken with the rule and the action'
     // Same situation 15 s later: within the cooldown, not repeated
     assert.strictEqual(ais.checkCollisionRisks({ navigation: self.navigation }).alerts.length, 0);
 });
+
+test('categories: a vessel at anchor, moored or aground is never asked to keep clear', () => {
+    for (const navState of ['anchored', 'moored', 'aground', 'restricted manouverability']) {
+        const category = colregs.targetCategory({ navState, shipType: 37 });
+        const r = colregs.rightOfWay(
+            { course: 0, speed: 6, category: 'sail' }, { ...at(-10, 500), course: 90, speed: 0, category }, 90);
+        assert.strictEqual(r.ownRole, 'give-way', navState);
+    }
+    assert.strictEqual(colregs.targetCategory({ navState: 'trawling' }), 'fishing');
+});
+
+test('AIS analysis: a distress beacon gets no right of way', () => {
+    const own = { latitude: 46.14, longitude: -1.2 };
+    const target = (state) => ({
+        navigation: {
+            position: { value: { latitude: own.latitude + 0.3 / 60, longitude: own.longitude } },
+            speedOverGround: { value: 0.3 }, courseOverGroundTrue: { value: Math.PI }, state: { value: state },
+        },
+    });
+    const navigation = { position: { value: own }, speedOverGround: { value: 3 }, courseOverGroundTrue: { value: 0 } };
+    const app = {
+        selfId: 'self', debug() {}, getSelfPath() {},
+        getPath: () => ({ 'urn:mrn:imo:mmsi:972123456': target(), 'urn:mrn:imo:mmsi:228000001': target('ais-sart') }),
+    };
+    const ais = new AISAnalyzer(app, {}, null, { t: key => key });
+    const { alerts, targets } = ais.checkCollisionRisks({ navigation });
+    assert.deepStrictEqual(targets.map(t => [t.category, t.role, t.rule]), [['distress', null, null], ['distress', null, null]]);
+    assert.deepStrictEqual(alerts.map(a => a.message), ['ais.alert.distress_beacon', 'ais.alert.distress_beacon']);
+});

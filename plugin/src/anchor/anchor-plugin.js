@@ -358,8 +358,14 @@ class AnchorPlugin {
         }
     }
 
-    _readAngle(path) {
+    /**
+     * @param {string} path
+     * @param {number} [maxAgeMs]  an older value is ignored: a dead compass
+     *                             keeps its last heading while the boat swings
+     */
+    _readAngle(path, maxAgeMs = Infinity) {
         const node = this.app.getSelfPath(path);
+        if (Date.now() - Date.parse(node?.timestamp) > maxAgeMs) return null;
         const value = node?.value ?? node;
         return Number.isFinite(value) ? value : null;
     }
@@ -372,9 +378,9 @@ class AnchorPlugin {
      * @returns {number|null}
      */
     _bearingToAnchor(vesselPos) {
-        const headingTrue = this._readAngle('navigation.headingTrue');
+        const headingTrue = this._readAngle('navigation.headingTrue', POSITION_MAX_AGE_MS);
         if (headingTrue !== null) return headingTrue;
-        const headingMagnetic = this._readAngle('navigation.headingMagnetic');
+        const headingMagnetic = this._readAngle('navigation.headingMagnetic', POSITION_MAX_AGE_MS);
         if (headingMagnetic !== null) {
             return headingMagnetic + (this._readAngle('navigation.magneticVariation') ?? 0);
         }

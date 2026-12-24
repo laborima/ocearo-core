@@ -31,14 +31,15 @@ const wrap180 = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
 /**
  * Category of an AIS target from its navigation status (most reliable),
  * then its ship type. Pleasure craft (37) report no propulsion: power unless
- * the status says sailing.
+ * the status says sailing. A vessel at anchor, moored or aground does not get
+ * out of the way: we keep clear of her as of one that cannot manoeuvre.
  * @param {{ navState?: string, shipType?: number|string }} target
  * @returns {'power'|'sail'|'fishing'|'restricted'}
  */
 const targetCategory = (target) => {
     const state = String(target.navState || '').toLowerCase();
-    if (/not under command|restricted|constrained|aground/.test(state)) return 'restricted';
-    if (/fishing/.test(state)) return 'fishing';
+    if (/not under command|restricted|constrained|aground|anchored|moored/.test(state)) return 'restricted';
+    if (/fishing|trawling/.test(state)) return 'fishing';
     if (/sailing/.test(state)) return 'sail';
     if (/motoring|engine|under way using/.test(state)) return 'power';
     const type = Number(target.shipType);
@@ -60,6 +61,14 @@ const ownCategory = ({ navState, engineRunning, sailboat = true }) => {
     if (/sailing/.test(state)) return 'sail';
     return sailboat ? 'sail' : 'power';
 };
+
+/**
+ * AIS-SART (970), man overboard (972) and EPIRB (974) beacons are filed among
+ * the vessels, but they are people in distress: no right of way applies.
+ * @param {{ mmsi?: string, navState?: string }} target
+ */
+const isDistressBeacon = ({ mmsi, navState }) =>
+    /(^|:)97[024]\d{6}$/.test(String(mmsi || '')) || /ais-sart/i.test(String(navState || ''));
 
 /** Relative bearing (-180..180) of `to` from a vessel at `from` steering `course` */
 const relativeBearing = (from, to, course) =>
@@ -173,4 +182,4 @@ const advise = ({ own, target, twd, cpaNm, tcpaMin, visibilityNm = null, dangerC
     return { ...r, action };
 };
 
-module.exports = { CATEGORY_RANK, targetCategory, ownCategory, rightOfWay, advise, relativeBearing, wrap180 };
+module.exports = { CATEGORY_RANK, targetCategory, isDistressBeacon, ownCategory, rightOfWay, advise, relativeBearing, wrap180 };

@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+Fixes from the code review by Carlos Fernández Arco (Tunatunes).
+
+### Fixed
+
+- **Autopilot from the gamepad**: letting go of the stick no longer sends the last heading of a compass that died; a command first accepted, then refused by the pilot (Raymarine, Simrad), is reported as failed; and an older command that succeeds late no longer hides a failed one.
+- **AIS**: a vessel at anchor or moored is no longer said to have to keep clear of us, and a distress beacon (SART, MOB, EPIRB) is announced as such, without a right of way.
+- **Anchor**: repositioning ignores a heading that is no longer updated.
+
 ## [1.4.0] - 2026-12-23
 
 First release on npm: install it from the Signal K App Store. A full review of the plugin, centred on what the crew relies on: the alarms, the voice and the autopilot.

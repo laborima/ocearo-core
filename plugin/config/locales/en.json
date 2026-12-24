@@ -254,7 +254,8 @@
     },
     "alert": {
       "danger_vessel": "Collision danger: {name} at {distance} miles, CPA {cpa} miles in {tcpa} minutes. {role}, rule {rule}. {action}.",
-      "caution_vessel": "Caution: {name} at {distance} miles, CPA {cpa} miles in {tcpa} minutes. {role}, rule {rule}. {action}."
+      "caution_vessel": "Caution: {name} at {distance} miles, CPA {cpa} miles in {tcpa} minutes. {role}, rule {rule}. {action}.",
+      "distress_beacon": "Distress beacon: {name} at {distance} miles, bearing {bearing} degrees."
     },
     "unknown_vessel": "Unknown vessel",
     "reason": {

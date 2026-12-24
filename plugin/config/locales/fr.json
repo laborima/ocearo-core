@@ -254,7 +254,8 @@
     },
     "alert": {
       "danger_vessel": "Danger collision : {name} à {distance} milles, CPA {cpa} milles dans {tcpa} minutes. {role}, règle {rule}. {action}.",
-      "caution_vessel": "Attention : {name} à {distance} milles, CPA {cpa} milles dans {tcpa} minutes. {role}, règle {rule}. {action}."
+      "caution_vessel": "Attention : {name} à {distance} milles, CPA {cpa} milles dans {tcpa} minutes. {role}, règle {rule}. {action}.",
+      "distress_beacon": "Balise de détresse : {name} à {distance} milles, dans le {bearing} degrés."
     },
     "unknown_vessel": "Navire inconnu",
     "reason": {

@@ -145,3 +145,10 @@ test('an old position does not place the anchor', (t) => {
     });
     assert.strictEqual(plugin.dropHere(), false);
 });
+
+test('REST: a compass that died does not place the anchor', (t) => {
+    const { plugin, paths } = setup(t, { paths: { 'navigation.position': at(HERE) } });
+    paths['navigation.headingTrue'] = { value: 0, timestamp: new Date(Date.now() - 3600e3).toISOString() };
+    const done = call(plugin, 'post', '/navigation/anchor/reposition', { rodeLength: 50, anchorDepth: 30 });
+    assert.deepStrictEqual(done.body.anchorPosition, HERE);
+});
