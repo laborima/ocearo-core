@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.4.1] - 2026-12-26
 
 Fixes from the code review by Carlos Fernández Arco (Tunatunes).
 
