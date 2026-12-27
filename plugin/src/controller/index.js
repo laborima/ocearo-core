@@ -113,6 +113,11 @@ class ControllerManager {
         this.config = this._mergeConfig(DEFAULT_CONFIG, options.controller);
 
         this.commander = new AutopilotCommander(app);
+        this.commander.onLateRefusal = (label, message) => {
+            if (label === 'holdCurrentHeading') this._reportHoldFailure(message);
+        };
+        /** Called when the pilot did not take the hold: the boat may still be turning */
+        this._onHoldFailed = options.onHoldFailed || null;
         this.device = new GamepadDevice(app);
 
         /** Raw input state, indexed by joydev button/axis number. */
@@ -128,6 +133,8 @@ class ControllerManager {
         this._rudderAccumulator = 0;
         /** Guards against piling up PUTs when the pilot answers slowly. */
         this._commandInFlight = null;
+        /** The last command sent, answered or not: only its outcome is reported. */
+        this._latestCommand = null;
         this._commandTimeoutMs = COMMAND_TIMEOUT_MS;
 
         this._sources = {};
@@ -508,6 +515,20 @@ class ControllerManager {
     }
 
     /**
+     * The stick was let go and the pilot did not take the heading: it may still
+     * be turning to its last target, and nobody is looking at a screen.
+     * @param {string} message
+     */
+    _reportHoldFailure(message) {
+        this._lastError = message;
+        try {
+            this._onHoldFailed?.(message);
+        } catch (err) {
+            this.app.error(`Controller: hold failure not announced — ${err.message}`);
+        }
+    }
+
+    /**
      * One steering tick: integrate the requested turn rate and send a 1° nudge
      * each time a whole degree has built up. Integrating rather than sending one
      * command per tick keeps a gentle stick input to a trickle of commands
@@ -587,6 +608,7 @@ class ControllerManager {
         // command sent after it
         const command = Symbol(action);
         this._commandInFlight = command;
+        this._latestCommand = command;
         this._lastAction = action;
         this._lastActionAt = new Date().toISOString();
 
@@ -601,12 +623,16 @@ class ControllerManager {
 
         return Promise.race([run(), timeout])
             .then(() => {
-                this._lastError = null;
+                // A nudge that succeeds late must not hide a hold that failed
+                if (this._latestCommand === command) this._lastError = null;
                 this.app.debug(`Controller: ${action} accepted by the autopilot`);
             })
             .catch(err => {
-                this._lastError = err.message;
                 this.app.debug(`Controller: ${action} failed — ${err.message}`);
+                // Overtaken by a newer command: its outcome no longer matters
+                if (this._latestCommand !== command) return;
+                this._lastError = err.message;
+                if (action === 'holdHeading') this._reportHoldFailure(err.message);
             })
             .finally(() => {
                 clearTimeout(timer);

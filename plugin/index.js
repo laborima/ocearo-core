@@ -281,7 +281,11 @@ module.exports = function(app) {
                 components.voice.start();
 
                 app.debug('Initializing Controller Manager...');
-                components.controller = new ControllerManager(app, options || {});
+                components.controller = new ControllerManager(app, {
+                    ...options,
+                    onHoldFailed: () => components.voice?.announce(
+                        components.configManager.t('controller.holdFailed'), 'critical', { safety: true })
+                });
                 components.controller.start();
 
                 app.debug('Initializing Bathymetry Manager...');
@@ -406,7 +410,8 @@ module.exports = function(app) {
                     logbook: components.logbookManager?.isConnected || false,
                     logbookBackend: components.logbookManager?.backend || 'unknown',
                     anchor: brain?.anchorPlugin?.getState() || 'unknown',
-                    voice: components.voice?.enabled || false,
+                    // Heard on board: the 'console' voice only writes to the server's log
+                    voice: !!components.voice?.enabled && components.voice.backend !== 'console',
                     llm: components.llm?.isConnected() || false
                 }
             };

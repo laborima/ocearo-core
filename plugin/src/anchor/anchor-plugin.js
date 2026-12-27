@@ -4,7 +4,8 @@
  * Implements the Signal K proposed Anchor API:
  *   POST /signalk/v2/api/vessels/self/navigation/anchor/drop
  *   POST /signalk/v2/api/vessels/self/navigation/anchor/radius   { value: number }
- *   POST /signalk/v2/api/vessels/self/navigation/anchor/reposition { rodeLength, anchorDepth }
+ *   POST /signalk/v2/api/vessels/self/navigation/anchor/reposition { rodeLength, anchorDepth, bearing?, preview? }
+ *   POST /signalk/v2/api/vessels/self/navigation/anchor/reposition/undo
  *   POST /signalk/v2/api/vessels/self/navigation/anchor/raise
  *
  * Additional read endpoints:
@@ -228,7 +229,9 @@ class AnchorPlugin {
 
         // ── REPOSITION ────────────────────────────────────────────────────────
         route('post', '/navigation/anchor/reposition', async function (req, res) {
-            const { rodeLength, anchorDepth } = req.body;
+            // bearing: direction of the anchor from the boat, degrees true, when
+            // the crew gives it; preview: say where it would go, change nothing
+            const { rodeLength, anchorDepth, bearing, preview } = req.body;
 
             if (rodeLength === undefined || anchorDepth === undefined) {
                 return res.status(400).json({
@@ -249,6 +252,15 @@ class AnchorPlugin {
                 });
             }
 
+            const manual = bearing === undefined || bearing === null ? null : Number(bearing);
+            if (manual !== null && !(manual >= 0 && manual <= 360)) {
+                return res.status(400).json({
+                    state: 'FAILED',
+                    statusCode: 400,
+                    message: 'bearing must be between 0 and 360 (degrees true)'
+                });
+            }
+
             try {
                 const vesselPos = this._readPosition();
                 if (!vesselPos) {
@@ -259,13 +271,28 @@ class AnchorPlugin {
                     });
                 }
                 const wasMonitoring = this.anchorState.isMonitoring();
-                const anchorPos = this._calculateAnchorPosition(vesselPos, rode, depth);
+                const bearingRad = manual === null ? this._bearingToAnchor(vesselPos) : manual * Math.PI / 180;
+                const anchorPos = this._calculateAnchorPosition(vesselPos, rode, depth, bearingRad);
+                const placement = {
+                    anchorPosition: anchorPos,
+                    rodeLength: rode,
+                    anchorDepth: depth,
+                    // null: no direction known, the anchor is put under the boat
+                    bearing: bearingRad === null ? null : (Math.round(bearingRad * 180 / Math.PI) % 360 + 360) % 360,
+                    bearingSource: manual !== null ? 'manual' : bearingRad === null ? 'none' : 'auto'
+                };
 
-                if (!wasMonitoring) {
+                if (preview === true) {
+                    return res.json({ state: 'COMPLETED', statusCode: 200, preview: true, ...placement });
+                }
+
+                if (wasMonitoring) {
+                    this.anchorState.reposition(anchorPos, rode, depth);
+                } else {
                     this.anchorState.drop(anchorPos);
                     this.anchorAlarm.clearTrack();
+                    this.anchorState.setRode(rode, depth);
                 }
-                this.anchorState.setRode(rode, depth);
                 this.anchorState.confirmDropped(anchorPos);
                 this.anchorAlarm.start();
                 this.anchorAlarm.publishAnchorData();
@@ -276,14 +303,32 @@ class AnchorPlugin {
                 res.json({
                     state: 'COMPLETED',
                     statusCode: 200,
-                    anchorPosition: anchorPos,
-                    rodeLength: rode,
-                    anchorDepth: depth
+                    canUndo: this.anchorState.canUndo,
+                    ...placement
                 });
             } catch (err) {
                 this.app.error(`Anchor reposition error: ${err.message}`);
                 res.status(500).json({ state: 'FAILED', statusCode: 500, message: err.message });
             }
+        });
+
+        // ── UNDO REPOSITION ───────────────────────────────────────────────────
+        route('post', '/navigation/anchor/reposition/undo', function (req, res) {
+            if (!this.anchorState.undoReposition()) {
+                return res.status(409).json({
+                    state: 'FAILED',
+                    statusCode: 409,
+                    message: 'No anchor repositioning to undo'
+                });
+            }
+            this.anchorAlarm.publishAnchorData();
+            res.json({
+                state: 'COMPLETED',
+                statusCode: 200,
+                anchorPosition: this.anchorState.position,
+                rodeLength: this.anchorState.rodeLength,
+                anchorDepth: this.anchorState.anchorDepth
+            });
         });
 
         // ── RAISE ─────────────────────────────────────────────────────────────
@@ -309,6 +354,8 @@ class AnchorPlugin {
                 maxRadius: this.anchorState.maxRadius,
                 currentRadius: this.anchorAlarm.getCurrentRadius(),
                 rodeLength: this.anchorState.rodeLength,
+                anchorDepth: this.anchorState.anchorDepth,
+                canUndo: this.anchorState.canUndo,
                 droppedAt: this.anchorState.droppedAt,
                 dragging: this.anchorAlarm.isDragging()
             });
@@ -358,8 +405,14 @@ class AnchorPlugin {
         }
     }
 
-    _readAngle(path) {
+    /**
+     * @param {string} path
+     * @param {number} [maxAgeMs]  an older value is ignored: a dead compass
+     *                             keeps its last heading while the boat swings
+     */
+    _readAngle(path, maxAgeMs = Infinity) {
         const node = this.app.getSelfPath(path);
+        if (Date.now() - Date.parse(node?.timestamp) > maxAgeMs) return null;
         const value = node?.value ?? node;
         return Number.isFinite(value) ? value : null;
     }
@@ -372,9 +425,9 @@ class AnchorPlugin {
      * @returns {number|null}
      */
     _bearingToAnchor(vesselPos) {
-        const headingTrue = this._readAngle('navigation.headingTrue');
+        const headingTrue = this._readAngle('navigation.headingTrue', POSITION_MAX_AGE_MS);
         if (headingTrue !== null) return headingTrue;
-        const headingMagnetic = this._readAngle('navigation.headingMagnetic');
+        const headingMagnetic = this._readAngle('navigation.headingMagnetic', POSITION_MAX_AGE_MS);
         if (headingMagnetic !== null) {
             return headingMagnetic + (this._readAngle('navigation.magneticVariation') ?? 0);
         }
@@ -393,13 +446,12 @@ class AnchorPlugin {
      * @param {{ latitude, longitude }} vesselPos
      * @param {number} rode    metres
      * @param {number} depth   metres
+     * @param {number|null} bearingRad  direction of the anchor, true
      * @returns {{ latitude, longitude }}
      */
-    _calculateAnchorPosition(vesselPos, rode, depth) {
+    _calculateAnchorPosition(vesselPos, rode, depth, bearingRad) {
         const horizontalScope = Math.sqrt(Math.max(0, rode * rode - depth * depth));
         if (horizontalScope < 1) return vesselPos;
-
-        const bearingRad = this._bearingToAnchor(vesselPos);
         if (bearingRad === null) return vesselPos;
 
         // Project vessel position forward by horizontalScope metres along bearing

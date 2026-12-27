@@ -127,3 +127,71 @@ test('AIS analysis: a fishing vessel ahead, spoken with the rule and the action'
     // Same situation 15 s later: within the cooldown, not repeated
     assert.strictEqual(ais.checkCollisionRisks({ navigation: self.navigation }).alerts.length, 0);
 });
+
+test('categories: a vessel at anchor, moored or aground is never asked to keep clear', () => {
+    for (const navState of ['anchored', 'moored', 'aground', 'restricted manouverability']) {
+        const category = colregs.targetCategory({ navState, shipType: 37 });
+        const r = colregs.rightOfWay(
+            { course: 0, speed: 6, category: 'sail' }, { ...at(-10, 500), course: 90, speed: 0, category }, 90);
+        assert.strictEqual(r.ownRole, 'give-way', navState);
+    }
+    assert.strictEqual(colregs.targetCategory({ navState: 'trawling' }), 'fishing');
+});
+
+test('AIS analysis: a distress beacon gets no right of way', () => {
+    const own = { latitude: 46.14, longitude: -1.2 };
+    const target = (state) => ({
+        navigation: {
+            position: { value: { latitude: own.latitude + 0.3 / 60, longitude: own.longitude } },
+            speedOverGround: { value: 0.3 }, courseOverGroundTrue: { value: Math.PI }, state: { value: state },
+        },
+    });
+    const navigation = { position: { value: own }, speedOverGround: { value: 3 }, courseOverGroundTrue: { value: 0 } };
+    const app = {
+        selfId: 'self', debug() {}, getSelfPath() {},
+        getPath: () => ({ 'urn:mrn:imo:mmsi:972123456': target(), 'urn:mrn:imo:mmsi:228000001': target('ais-sart') }),
+    };
+    const ais = new AISAnalyzer(app, {}, null, { t: key => key });
+    const { alerts, targets } = ais.checkCollisionRisks({ navigation });
+    assert.deepStrictEqual(targets.map(t => [t.category, t.role, t.rule]), [['distress', null, null], ['distress', null, null]]);
+    assert.deepStrictEqual(alerts, [], 'announced by its own alarm, not as a collision risk');
+});
+
+test('distress beacons are found at any range, without a position, and a test is told apart', () => {
+    const own = { latitude: 46, longitude: -2 };
+    const vessels = {
+        far: { mmsi: 'x', navigation: { position: { value: { latitude: 46.5, longitude: -2 } }, state: { value: 'ais-sart' } } },
+        'urn:mrn:imo:mmsi:972000001': { navigation: {} },
+        'urn:mrn:imo:mmsi:974000001': { navigation: { state: { value: 'default' } } },
+        'urn:mrn:imo:mmsi:970000001': { navigation: { state: { value: 'ais-sart', timestamp: new Date(Date.now() - 3600e3).toISOString() } } },
+        'urn:mrn:imo:mmsi:228000001': { navigation: { state: { value: 'motoring' } } },
+    };
+    const ais = new AISAnalyzer({ selfId: 'self', debug() {}, getPath: () => vessels }, {}, null, { t: k => k });
+    const found = ais.findDistressBeacons({ navigation: { position: own } });
+    assert.deepStrictEqual(found.map(b => [b.mmsi, b.range, b.bearing, b.test]), [
+        ['far', 30.02, 0, false],
+        ['urn:mrn:imo:mmsi:972000001', null, null, false],
+        ['urn:mrn:imo:mmsi:974000001', null, null, true],
+    ]);
+});
+
+// The same file as in ocearo-ui: the voice and the screen must agree
+const CASES = require('./fixtures/colregs-cases.json');
+test('shared cases: categories and beacons', () => {
+    for (const c of CASES.categories) assert.strictEqual(colregs.targetCategory(c), c.category, JSON.stringify(c));
+    for (const c of CASES.beacons) {
+        assert.strictEqual(colregs.isDistressBeacon(c), c.distress, JSON.stringify(c));
+        if (c.distress) assert.strictEqual(colregs.isBeaconTest(c), c.test, JSON.stringify(c));
+    }
+});
+for (const c of CASES.encounters) {
+    test(`shared case: ${c.name}`, () => {
+        const { bearing, distanceM, ...target } = c.target;
+        const r = colregs.advise({
+            own: c.own, target: { ...target, ...at(bearing, distanceM) }, twd: c.twd,
+            visibilityNm: c.visibilityNm, cpaNm: 0.2, tcpaMin: 10,
+        });
+        assert.deepStrictEqual([r.ownRole, r.rule, r.reason], [c.expect.ownRole, c.expect.rule, c.expect.reason]);
+        if (c.expect.neverPort) assert.ok(['unknown_caution', 'restricted_visibility', 'give_way_slow'].includes(r.action), r.action);
+    });
+}

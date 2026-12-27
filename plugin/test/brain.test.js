@@ -124,3 +124,32 @@ test('unknown battery values are not a critical battery', (t) => {
     assert.strictEqual(brain.getBatteryStatus(null, null), 'unknown');
     assert.strictEqual(brain.getBatteryStatus(12.7, null), 'good');
 });
+
+test('distress beacon: said at anchor too, repeated, again once located, cleared when gone', async (t) => {
+    const { brain, world, said, logged } = setup(t);
+    const written = [];
+    brain.signalkProvider.writePath = (path, value) => written.push([path, value?.state ?? null]);
+    brain.modeManager.setMode('anchored', 'user');
+    brain.state.mode = 'anchored';
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const id = 'urn:mrn:imo:mmsi:972000001';
+    world.vessel = { navigation: { position: { latitude: 46, longitude: -2 } } };
+    world.vessels = { [id]: { navigation: {} }, 'urn:mrn:imo:mmsi:974000001': { navigation: { state: { value: 'default' } } } };
+
+    await brain.checkAIS();
+    await brain.checkAIS();
+    assert.strictEqual(said.length, 1);
+    assert.match(said[0][0], /position unknown/);
+    assert.strictEqual(said[0][1], 'critical');
+    world.vessels[id].navigation.position = { value: { latitude: 46.5, longitude: -2 } };
+    await brain.checkAIS();
+    assert.match(said[1][0], /at 30 point 02 miles/);
+    for (let i = 0; i < 4; i++) { now += 121_000; await brain.checkAIS(); }
+    assert.strictEqual(said.length, 3);
+    assert.strictEqual(logged.length, 1);
+
+    world.vessels = {};
+    await brain.checkAIS();
+    assert.deepStrictEqual(written.at(-1), ['notifications.ocearo-core.distress.972000001', null]);
+});

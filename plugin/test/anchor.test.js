@@ -145,3 +145,36 @@ test('an old position does not place the anchor', (t) => {
     });
     assert.strictEqual(plugin.dropHere(), false);
 });
+
+test('REST: a compass that died does not place the anchor', (t) => {
+    const { plugin, paths } = setup(t, { paths: { 'navigation.position': at(HERE) } });
+    paths['navigation.headingTrue'] = { value: 0, timestamp: new Date(Date.now() - 3600e3).toISOString() };
+    const done = call(plugin, 'post', '/navigation/anchor/reposition', { rodeLength: 50, anchorDepth: 30 });
+    assert.deepStrictEqual(done.body.anchorPosition, HERE);
+});
+
+test('REST: reposition by hand: previewed, applied, undone, and only once', (t) => {
+    const { plugin, move } = setup(t, { paths: { 'navigation.position': at(HERE) } });
+    const reposition = '/navigation/anchor/reposition';
+    const body = { rodeLength: 50, anchorDepth: 30, bearing: 180 };
+
+    const preview = call(plugin, 'post', reposition, { ...body, preview: true });
+    assert.deepStrictEqual([preview.status, preview.body.bearingSource, plugin.getState()], [200, 'manual', 'raised']);
+    const metres = (preview.body.anchorPosition.latitude - HERE.latitude) * 111195;
+    assert.ok(Math.abs(metres + 40) < 0.5, `40 m to the south, got ${metres}`);
+
+    plugin.dropHere();
+    move(north(5));
+    const before = call(plugin, 'get', '/navigation/anchor/status').body;
+    assert.strictEqual(before.canUndo, false);
+    const done = call(plugin, 'post', reposition, body);
+    assert.deepStrictEqual([done.body.canUndo, done.body.anchorPosition], [true, preview.body.anchorPosition]);
+    const undone = call(plugin, 'post', `${reposition}/undo`);
+    assert.deepStrictEqual([undone.status, undone.body.anchorPosition, undone.body.rodeLength],
+        [200, before.position ?? HERE, before.rodeLength ?? null]);
+    assert.strictEqual(call(plugin, 'post', `${reposition}/undo`).status, 409);
+
+    for (const bearing of [-1, 361, 'north']) {
+        assert.strictEqual(call(plugin, 'post', reposition, { ...body, bearing }).status, 400, String(bearing));
+    }
+});

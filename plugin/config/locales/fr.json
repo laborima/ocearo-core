@@ -254,7 +254,9 @@
     },
     "alert": {
       "danger_vessel": "Danger collision : {name} à {distance} milles, CPA {cpa} milles dans {tcpa} minutes. {role}, règle {rule}. {action}.",
-      "caution_vessel": "Attention : {name} à {distance} milles, CPA {cpa} milles dans {tcpa} minutes. {role}, règle {rule}. {action}."
+      "caution_vessel": "Attention : {name} à {distance} milles, CPA {cpa} milles dans {tcpa} minutes. {role}, règle {rule}. {action}.",
+      "distress_beacon": "Balise de détresse : {name} à {distance} milles, dans le {bearing} degrés.",
+      "distress_beacon_no_position": "Balise de détresse reçue : {name}, position inconnue."
     },
     "unknown_vessel": "Navire inconnu",
     "reason": {
@@ -273,7 +275,8 @@
       "head_on": "Routes opposées, chacun vient sur tribord",
       "crossing_starboard": "Il vient de tribord, à nous de nous écarter",
       "crossing_port": "Il vient de bâbord, il doit s'écarter",
-      "restricted_visibility": "Visibilité réduite, personne n'est privilégié"
+      "restricted_visibility": "Visibilité réduite, personne n'est privilégié",
+      "unknown_vessel": "Statut du navire inconnu : ne comptez pas sur lui pour s'écarter"
     },
     "action": {
       "give_way_starboard": "Venez franchement sur tribord, passez derrière lui",
@@ -283,7 +286,8 @@
       "stand_on": "Maintenez cap et vitesse",
       "stand_on_ready": "Maintenez, mais préparez-vous à manœuvrer s'il ne réagit pas",
       "stand_on_act": "Il ne manœuvre pas : manœuvrez maintenant, sans venir sur bâbord",
-      "restricted_visibility": "Ralentissez, signal sonore, ne venez pas sur bâbord"
+      "restricted_visibility": "Ralentissez, signal sonore, ne venez pas sur bâbord",
+      "unknown_caution": "Surveillez-le, ralentissez ou venez sur tribord, pas sur bâbord"
     },
     "busy": "Trafic dense : {count} bateaux proches. Le plus proche, {name}, à {distance} milles, passage à {cpa} milles.",
     "busy_repeat": "Toujours du trafic dense : {count} bateaux proches. Le plus proche, {name}, à {distance} milles."
@@ -388,5 +392,8 @@
   "depth": {
     "warn": "Profondeur faible, {depth} mètres. Prépare-toi à remonter la dérive et à quitter la zone.",
     "alarm": "Alerte profondeur, {depth} mètres. Remonte la dérive et sors de la zone."
+  },
+  "controller": {
+    "holdFailed": "Attention : le pilote n'a pas pris le maintien de cap. Reprenez la barre ou vérifiez le cap."
   }
 }
