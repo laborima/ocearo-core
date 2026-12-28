@@ -330,11 +330,12 @@ class MemoryManager {
 
     /**
      * Check if similar alert was recently sent
+     * @param {function(object): boolean} [matches]  further condition on the alert sent
      */
-    wasRecentlySent(alertType, key, minutes = 30) {
+    wasRecentlySent(alertType, key, minutes = 30, matches = () => true) {
         const recent = this.getRecentAlerts(minutes);
         return recent.some(alert => 
-            alert.type === alertType && alert.key === key
+            alert.type === alertType && alert.key === key && matches(alert)
         );
     }
 

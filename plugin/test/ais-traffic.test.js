@@ -80,3 +80,13 @@ test('reset (alongside, at anchor): busy waters do not carry over to the next de
     assert.strictEqual(after.busy, false);
     assert.strictEqual(after.alerts.length, 1);
 });
+
+test('busy waters: the last call goes through for a vessel that will not miss us, not for one passing close', () => {
+    const gate = new AisTrafficGate();
+    const fleet = [vessel(1), vessel(2), vessel(3)];
+    gate.update(result(fleet), 0);
+    const alerts = [{ mmsi: 1, cpa: 0.01, tcpa: 3.5, lastCall: true }, { mmsi: 2, cpa: 0.08, tcpa: 3.5, lastCall: true }];
+    assert.deepStrictEqual(gate.update({ targets: fleet, alerts }, 15_000).alerts.map(a => a.mmsi), [1]);
+    assert.strictEqual(gate.update({ targets: fleet, alerts }, 30_000).alerts.length, 0, 'not every scan');
+    assert.strictEqual(gate.update({ targets: fleet, alerts }, 80_000).alerts.length, 1);
+});

@@ -2,6 +2,41 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.2] - 2026-12-28
+
+### Added
+
+- **A GPS or a sounder that goes silent is said**, under way: the collision or shallow water alerts are off until it comes back.
+- **The barometer trend is known right after a restart**, from the last three hours kept by a Signal K history plugin, when there is one.
+- **A distress beacon acknowledged on a display** is no longer repeated by the voice.
+
+### Changed
+
+- **Two sailing vessels, wind direction unknown**: cautious advice, never "stand on".
+- **The gamepad turned off in the plugin settings stays off**, whatever was saved from the display.
+- **The voice speaks French by default**, like the rest of the plugin.
+
+### Fixed
+
+- **A safety watch that keeps failing** (depth, collisions, alarms, engine, mode) is said, and shown in the plugin status and in `/health`, instead of stopping silently. An alarm that cannot be analysed is said as it came.
+- **A new engine or battery failure, or a dangerous heel,** is said at once, without waiting for the language model to finish.
+- **eSpeak stuck on the sound card** is given up after a moment instead of holding every message behind it, and a text starting with a dash is said.
+- **A stopped vessel without a course** never makes the advice "stand on".
+- **The displays know what the voice really says** (`speaks` in `/health`), and sound the rest themselves.
+- **Last alerts before a collision** ("get ready", "act now") were dropped after two announcements.
+- **Anchor**: choosing *anchored* sets the anchor where the boat is, also with the automatic mode off or when the mode was already *anchored*.
+- **Alarms acknowledged or silenced on a display** are no longer said again.
+- **An alarm that ends and comes back** is said again, instead of being taken for the first one.
+- **Voice**: a sentence the sound card refused is said again, or by the other voice, instead of being counted as spoken.
+- **Under engine without engine data**, the boat is a power-driven vessel when the crew says so.
+- **Depth notification** cleared at the end of the alert at anchor, and when the plugin stops.
+- **True wind** worked out from the apparent wind and the speed of the boat; the apparent wind is no longer given for it under way.
+- **Racing and course advice**: pinching is judged on the angle of the boat, no tack advised onto the present tack, manoeuvre times read from the boat's file.
+- **Without the language model**, the computed advice (reef, course, weather) is said instead of a made-up sail plan.
+- **Barometer**: no more "falling fast" from a few minutes of sensor noise. **Battery**: no more repeats around the threshold.
+- **Logbook**: an entry edited replaces the original.
+- Waste tanks judged on the space left, a dangerous heel said in the "safety" do-not-disturb mode, "Value: null" and misread elisions in French.
+
 ## [1.4.1] - 2026-12-27
 
 Fixes from the code review by Carlos Fernández Arco (Tunatunes).

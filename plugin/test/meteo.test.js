@@ -62,3 +62,66 @@ test('forecast: chronological from the current hour; longitude 0 is a position',
         global.fetch = realFetch;
     }
 });
+
+test('pressure: the noise of a quarter of an hour is not a front, a real fall is', () => {
+    const trend = (from, to, minutes) => {
+        const m = meteo();
+        m._pressureHistory = [{ value: from, time: Date.now() - minutes * 60_000 }, { value: to, time: Date.now() }];
+        return m.analyzePressureTrend().trend;
+    };
+    assert.strictEqual(trend(1015, 1014.7, 16), 'steady');
+    assert.strictEqual(trend(1015, 1011, 30), 'falling_fast');
+    assert.strictEqual(trend(1015, 1013, 90), 'falling_fast');
+});
+
+test('apparent wind is not the true wind under way', () => {
+    // Motoring at 7 kn into 10 kn of wind: the masthead reads 17
+    const wind = (sog) => new WeatherProvider(appWith({
+        environment: { wind: { speedApparent: 17 * KN, angleApparent: 0 } }, navigation: { speedOverGround: sog * KN, headingTrue: 0 }
+    }), {})._readSensorData();
+    assert.strictEqual(Math.round(wind(7).windSpeed), 10);
+    assert.strictEqual(Math.round(wind(0).windSpeed), 17);
+});
+
+test('barometer: the last three hours come from the server history after a start', async () => {
+    const self = { environment: { outside: { pressure: 101000 } } };
+    const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const queries = [];
+    const withHistory = (api) => {
+        const m = meteo(self);
+        m.app.getHistoryApi = api;
+        return m;
+    };
+    const m = withHistory(async () => ({
+        getValues: async (query) => {
+            queries.push(query);
+            return { data: [[ago(170), 101600], [ago(120), null], [ago(90), 101300]] };
+        }
+    }));
+    await m._recallPressure();
+    await m._recallPressure();
+    m._recordPressure(1010);
+    assert.strictEqual(queries.length, 1);
+    assert.ok(Number.isFinite(Date.parse(queries[0].from.toString())));
+    assert.strictEqual(m.analyzePressureTrend().trend, 'falling_fast');
+
+    // No plugin yet: nothing breaks, and it is asked again later
+    let answers = false;
+    const later = withHistory(async () => {
+        if (!answers) throw new Error('No history api provider configured');
+        return { getValues: async () => ({ data: [[ago(60), 101500]] }) };
+    });
+    await later._recallPressure();
+    assert.strictEqual(later._pressureHistory.length, 0);
+    answers = true;
+    await later._recallPressure();
+    assert.strictEqual(later._pressureHistory.length, 1);
+
+    // A server without the API, and a boat without a barometer
+    const old = meteo(self);
+    await old._recallPressure();
+    assert.strictEqual(old._pressureHistory.length, 0);
+    const bare = meteo();
+    bare.app.getHistoryApi = () => assert.fail('no sensor: nothing to ask');
+    await bare._recallPressure();
+});

@@ -276,7 +276,8 @@
       "crossing_starboard": "She is on our starboard side, we keep clear",
       "crossing_port": "She is on our port side and must keep clear",
       "restricted_visibility": "Restricted visibility, no vessel stands on",
-      "unknown_vessel": "Vessel of unknown status: do not count on it to keep clear"
+      "unknown_vessel": "Vessel of unknown status: do not count on it to keep clear",
+      "sail_wind_unknown": "Two sailing vessels, wind direction unknown: do not count on her to keep clear"
     },
     "action": {
       "give_way_starboard": "Alter boldly to starboard and pass astern of her",
@@ -290,7 +291,8 @@
       "unknown_caution": "Watch it, slow down or turn to starboard, not to port"
     },
     "busy": "Busy waters: {count} vessels close by. The nearest, {name}, at {distance} miles, passing at {cpa} miles.",
-    "busy_repeat": "Still busy waters: {count} vessels close by. The nearest, {name}, at {distance} miles."
+    "busy_repeat": "Still busy waters: {count} vessels close by. The nearest, {name}, at {distance} miles.",
+    "blind": "No more position or speed from the GPS: collision alerts are off until it comes back."
   },
   "alerts": {
     "generic": "Alert: {message}. Value: {value}",
@@ -391,7 +393,15 @@
   },
   "depth": {
     "warn": "Shallow water, {depth} metres. Get ready to raise the keel and leave the area.",
-    "alarm": "Depth alarm, {depth} metres. Raise the keel and leave the area."
+    "alarm": "Depth alarm, {depth} metres. Raise the keel and leave the area.",
+    "lost": "No more depth from the sounder: shallow water alerts are off until it comes back."
+  },
+  "watch": {
+    "depth": "Warning: the depth watch no longer works. Watch the sounder.",
+    "ais": "Warning: the collision watch no longer works. Watch the traffic.",
+    "alerts": "Warning: alarms can no longer be read. Watch the instruments.",
+    "failures": "Warning: the engine and battery watch no longer works. Watch the gauges.",
+    "mode": "Warning: the mode watch no longer works. Check that the anchor alarm is armed."
   },
   "controller": {
     "holdFailed": "Warning: the autopilot did not take the heading hold. Take the helm or check the heading."

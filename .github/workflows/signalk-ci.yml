@@ -1,0 +1,20 @@
+name: Signal K plugin CI
+
+# The checks of the Signal K project, on Linux x64 and arm64 (the boat's
+# Raspberry Pi). The plugin registry looks for this run on the commit each
+# version is published from: publish from a commit already pushed to main.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  signalk:
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@master
+    with:
+      working-directory: plugin
+      test-command: npm test

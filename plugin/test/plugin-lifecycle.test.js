@@ -66,6 +66,8 @@ test('the plugin starts, answers and stops, and can be stopped while it starts',
     assert.strictEqual(server.pluginError, null, server.errors.join('\n'));
     assert.strictEqual(server.status, 'Running');
     assert.strictEqual((await request(handlers['get /health'])).body.status, 'ok');
+    // The voice is off here: the displays sound the alarms themselves
+    assert.deepStrictEqual((await request(handlers['get /health'])).body.speaks, { alarms: false, collisions: false });
     assert.strictEqual((await request(handlers['get /status'])).body.anchor.dragging, false);
     assert.strictEqual((await request(handlers['get /navigation/anchor/status'])).body.state, 'raised');
     assert.strictEqual((await request(handlers['post /memory/context'], { body: { destination: { waypoint: {} } } })).status, 400);

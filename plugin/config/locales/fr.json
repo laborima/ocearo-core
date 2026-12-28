@@ -276,7 +276,8 @@
       "crossing_starboard": "Il vient de tribord, à nous de nous écarter",
       "crossing_port": "Il vient de bâbord, il doit s'écarter",
       "restricted_visibility": "Visibilité réduite, personne n'est privilégié",
-      "unknown_vessel": "Statut du navire inconnu : ne comptez pas sur lui pour s'écarter"
+      "unknown_vessel": "Statut du navire inconnu : ne comptez pas sur lui pour s'écarter",
+      "sail_wind_unknown": "Deux voiliers, direction du vent inconnue : ne comptez pas sur lui pour s'écarter"
     },
     "action": {
       "give_way_starboard": "Venez franchement sur tribord, passez derrière lui",
@@ -290,7 +291,8 @@
       "unknown_caution": "Surveillez-le, ralentissez ou venez sur tribord, pas sur bâbord"
     },
     "busy": "Trafic dense : {count} bateaux proches. Le plus proche, {name}, à {distance} milles, passage à {cpa} milles.",
-    "busy_repeat": "Toujours du trafic dense : {count} bateaux proches. Le plus proche, {name}, à {distance} milles."
+    "busy_repeat": "Toujours du trafic dense : {count} bateaux proches. Le plus proche, {name}, à {distance} milles.",
+    "blind": "Plus de position ou de vitesse GPS : les alertes de collision sont arrêtées jusqu'à son retour."
   },
   "alerts": {
     "generic": "Alerte : {message}. Valeur : {value}",
@@ -391,7 +393,15 @@
   },
   "depth": {
     "warn": "Profondeur faible, {depth} mètres. Prépare-toi à remonter la dérive et à quitter la zone.",
-    "alarm": "Alerte profondeur, {depth} mètres. Remonte la dérive et sors de la zone."
+    "alarm": "Alerte profondeur, {depth} mètres. Remonte la dérive et sors de la zone.",
+    "lost": "Plus de mesure du sondeur : les alertes de profondeur sont arrêtées jusqu'à son retour."
+  },
+  "watch": {
+    "depth": "Attention : la surveillance de la profondeur ne marche plus. Surveillez le sondeur.",
+    "ais": "Attention : la surveillance des collisions ne marche plus. Surveillez le trafic.",
+    "alerts": "Attention : les alarmes ne peuvent plus être lues. Surveillez les instruments.",
+    "failures": "Attention : la surveillance du moteur et des batteries ne marche plus. Surveillez les jauges.",
+    "mode": "Attention : la surveillance du mode ne marche plus. Vérifiez que l'alarme de mouillage est active."
   },
   "controller": {
     "holdFailed": "Attention : le pilote n'a pas pris le maintien de cap. Reprenez la barre ou vérifiez le cap."

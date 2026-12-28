@@ -8,6 +8,8 @@
 /** Minutes before an alert that still holds is said again (see repeatMinutes). */
 const EMERGENCY_REPEAT_MINUTES = 2;
 const ROUTINE_REPEAT_MINUTES = 30;
+/** An alarm that ended and came back: said again, but not at every flicker. */
+const NEW_OCCURRENCE_MINUTES = 1;
 
 class AlertAnalyzer {
     constructor(app, config, llm, memory, cm) {
@@ -17,7 +19,7 @@ class AlertAnalyzer {
         this.memory = memory;
         this.cm = cm;
 
-        // Last time each alert was given: path → { at, level }
+        // Last time each alert was given: path → { at, level, ended }
         this._lastSent = new Map();
         
         // Signal K notification states, by severity
@@ -57,6 +59,12 @@ class AlertAnalyzer {
             // (an engine bus publishes dozens in state "normal"): only real
             // alerts are worth an AI analysis, a memory entry or a voice message.
             if (!(this.severityLevels[alert.severity] >= 1)) {
+                return null;
+            }
+
+            // Answered by the crew on a display (Signal K Notifications API). The
+            // server drops the answer by itself when the alarm gets worse.
+            if (notification.status?.acknowledged || notification.status?.silenced) {
                 return null;
             }
 
@@ -147,17 +155,31 @@ class AlertAnalyzer {
     }
 
     /**
+     * Note which alerts are over, so that an alarm coming back is a new one.
+     * @param {Array} notifications  all those present now
+     */
+    noteEnded(notifications) {
+        const active = new Set(notifications.filter(n => this.severityLevels[n.state] >= 1).map(n => n.path));
+        for (const [key, last] of this._lastSent) {
+            if (!active.has(key)) last.ended = true;
+        }
+    }
+
+    /**
      * Check if alert should be suppressed: given recently, and not getting worse
      */
     shouldSuppress(alert) {
         if (!alert.key) return false;
-        const minutes = this.repeatMinutes(alert);
+        const level = this.severityLevels[alert.severity];
+        let minutes = this.repeatMinutes(alert);
         const last = this._lastSent.get(alert.key);
         if (last) {
-            return this.severityLevels[alert.severity] <= last.level && Date.now() - last.at < minutes * 60_000;
+            if (last.ended && level >= this.severityLevels.alarm) minutes = NEW_OCCURRENCE_MINUTES;
+            return level <= last.level && Date.now() - last.at < minutes * 60_000;
         }
         // Given before a restart of the plugin
-        return !!this.memory?.wasRecentlySent(alert.type, alert.key, minutes);
+        return !!this.memory?.wasRecentlySent(alert.type, alert.key, minutes,
+            sent => this.severityLevels[sent.severity] >= level);
     }
 
     /**
@@ -233,13 +255,18 @@ class AlertAnalyzer {
         return /depth|shallow|closestapproach|collision|\bcpa\b/i.test(String(alert?.key || ''));
     }
 
+    /** Whether the settings let the alarms be spoken at all */
+    speaksAlarms() {
+        return this.config.alertMode !== 'silent' && this.config.alerts?.speakAlarms !== false;
+    }
+
     /**
      * Determine if alert should be spoken
      */
     shouldSpeak(alert) {
         const mode = this.config.alertMode || 'smart';
 
-        if (mode === 'silent' || this.config.alerts?.speakAlarms === false) {
+        if (!this.speaksAlarms()) {
             return false;
         }
 

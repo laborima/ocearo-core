@@ -187,13 +187,14 @@ class LogbookStore {
     }
 
     /**
-     * Add a new entry and return its UUID.
+     * Add a new entry, or update the stored one that has its id.
      * @param {object} entry
-     * @returns {Promise<string>}  the new UUID
+     * @returns {Promise<string>}  its UUID
      */
     async addEntry(entry) {
-        const id = this.generateId();
-        await this.setResource(id, entry);
+        const known = typeof entry.id === 'string' && Object.hasOwn(this._index, entry.id);
+        const id = known ? entry.id : this.generateId();
+        await this.setResource(id, known ? { ...await this.getResource(id), ...entry } : entry);
         return id;
     }
 

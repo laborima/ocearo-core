@@ -125,3 +125,31 @@ test('a hold the pilot did not take is said, whether refused at once or later; a
     assert.strictEqual(said.length, 2);
     assert.match(said[1], /no confirmation/);
 });
+
+test('gamepad turned off in the plugin settings: nothing saved turns it on; the mapping is still saved', (t) => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ocearo-controller-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const app = { debug() {}, error(m) { throw new Error(m); }, getDataDirPath: () => dir, getSelfPath() {} };
+    const open = (controller) => {
+        const manager = new ControllerManager(app, { controller });
+        manager.device.start = () => { manager.started = true; };
+        manager.start();
+        return manager;
+    };
+    fs.writeFileSync(path.join(dir, 'ocearo-controller-config.json'), JSON.stringify({ enabled: true, engageHoldMs: 0 }));
+
+    const off = open({ enabled: false, engageHoldMs: 3000 });
+    assert.deepStrictEqual([off.config.enabled, off.config.engageHoldMs, !!off.started], [false, 3000, false]);
+    const config = off.updateConfig({ enabled: true, sensitivity: { rudder: 80 } });
+    assert.deepStrictEqual([config.enabled, config.sensitivity.rudder, !!off.started], [false, 80, false]);
+
+    // Turned on again in the settings: works, with what the UI saved and the new hold time
+    const on = open({ enabled: true, engageHoldMs: 2000 });
+    assert.deepStrictEqual([on.config.enabled, on.config.sensitivity.rudder, on.config.engageHoldMs], [true, 80, 2000]);
+    // Turned off from the UI: remembered
+    on.device.stop = () => {};
+    on.updateConfig({ enabled: false });
+    assert.strictEqual(open({ enabled: true }).config.enabled, false);
+});

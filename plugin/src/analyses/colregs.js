@@ -127,8 +127,12 @@ const rightOfWay = (own, target, twd) => {
             : { ownRole: 'stand-on', rule: '18', reason: `stand_on_from_${target.category}`, situation: 'crossing' };
     }
 
-    // Rule 12: two sailing vessels
-    if (own.category === 'sail' && Number.isFinite(twd)) {
+    // Rule 12: two sailing vessels. The wind decides; rules 14 and 15 are for
+    // power-driven vessels, so without it nobody can be told to stand on
+    if (own.category === 'sail' && !Number.isFinite(twd)) {
+        return { ownRole: 'give-way', rule: '12', reason: 'sail_wind_unknown', situation: 'crossing' };
+    }
+    if (own.category === 'sail') {
         // Wind on the port side = port tack
         const ownTack = wrap180(twd - own.course) >= 0 ? 'starboard' : 'port';
         const targetTack = wrap180(twd - target.course) >= 0 ? 'starboard' : 'port';
@@ -192,7 +196,7 @@ const advise = ({ own, target, twd, cpaNm, tcpaMin, visibilityNm = null, dangerC
         const bearing = relativeBearing({ x: 0, y: 0 }, target, own.course);
         if (r.rule === '13') action = 'give_way_starboard';
         // Never to port: she may be keeping clear of us by turning to starboard
-        else if (r.reason === 'unknown_vessel') action = Math.abs(bearing) < 90 ? 'unknown_caution' : 'give_way_slow';
+        else if (r.reason === 'unknown_vessel' || r.reason === 'sail_wind_unknown') action = Math.abs(bearing) < 90 ? 'unknown_caution' : 'give_way_slow';
         else if (Math.abs(bearing) < 60) action = bearing > 0 ? 'give_way_starboard' : 'give_way_astern';
         else action = 'give_way_slow';
     } else {

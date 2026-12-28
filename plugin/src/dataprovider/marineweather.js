@@ -9,6 +9,8 @@
  * All values exposed in knots / degrees / celsius / hPa for internal use.
  */
 
+const { trueWindFromApparent } = require('../common');
+
 const MS_TO_KNOTS = 1.94384;
 const RAD_TO_DEG = 180 / Math.PI;
 const KELVIN_OFFSET = 273.15;
@@ -95,18 +97,20 @@ class MarineWeatherDataProvider {
         // True wind is a derived value and is often absent — or stuck at 0 —
         // when the boat is stopped. In that case the masthead's apparent wind
         // IS the true wind (SOG≈0), so use the measured value instead of
-        // reporting "wind 0 knots".
+        // reporting "wind 0 knots". Under way, the boat's speed is taken off.
         const windSpeedApparent = this._getSelfPath('environment.wind.speedApparent');
         const sog = this._getSelfPath('navigation.speedOverGround');
         const stopped = sog === null || sog < 0.5;
         if ((windSpeed === null || (windSpeed === 0 && windSpeedApparent > 0.5 && stopped)) &&
             windSpeedApparent !== null) {
-            windSpeed = windSpeedApparent;
+            const wind = trueWindFromApparent(
+                windSpeedApparent, this._getSelfPath('environment.wind.angleApparent'), sog
+            );
+            windSpeed = wind?.speed ?? null;
             if (windDirection === null) {
                 const heading = this._getSelfPath('navigation.headingTrue');
-                const angleApparent = this._getSelfPath('environment.wind.angleApparent');
-                if (heading !== null && angleApparent !== null) {
-                    windDirection = ((heading + angleApparent) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+                if (heading !== null && Number.isFinite(wind?.angle)) {
+                    windDirection = ((heading + wind.angle) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
                 }
             }
         }

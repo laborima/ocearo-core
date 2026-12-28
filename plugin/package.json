@@ -1,6 +1,6 @@
 {
   "name": "ocearo-core",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Ocearo Core — the voice of the boat for Signal K: COLREG collision watch, anchor watch, offline SHOM bathymetry, weather, engine and battery monitoring, sail coaching and logbook, spoken through local TTS with an optional local LLM",
   "main": "index.js",
   "scripts": {
@@ -55,8 +55,8 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.12.0",
-    "globals": "^17.13.0"
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   },
   "signalk-plugin-enabled-by-default": false,
   "signalkPlugin": {

@@ -29,8 +29,8 @@ class SailCourseAnalyzer {
         // Manoeuvre time penalties in seconds (boat config or defaults)
         const boatPenalties = cm.boatValue('maneuverPenalties', {});
         this.maneuverPenalty = {
-            tack: boatPenalties.tack || config.sailing?.tackPenalty || 45,
-            gybe: boatPenalties.gybe || config.sailing?.gybePenalty || 30
+            tack: boatPenalties.tackSeconds || config.sailing?.tackPenalty || 45,
+            gybe: boatPenalties.gybeSeconds || config.sailing?.gybePenalty || 30
         };
     }
 
@@ -143,6 +143,10 @@ class SailCourseAnalyzer {
         const options = [];
         const directTWA = this.calculateTWA(targetBearing, windDirection);
         const opt = this.cm.getOptimalTWA(windRange);
+        // Wind on the port side = port tack: staying on it costs no manoeuvre
+        const onPort = this._angleDiff(currentHeading, windDirection) > 0;
+        const toPort = onPort ? 0 : 1;
+        const toStarboard = onPort ? 1 : 0;
 
         // Direct course
         options.push({
@@ -157,11 +161,11 @@ class SailCourseAnalyzer {
 
             options.push({
                 type: 'port_tack', heading: portTack, twa: opt.upwind,
-                tacks: 1, gybes: 0
+                tacks: toPort, gybes: 0
             });
             options.push({
                 type: 'starboard_tack', heading: stbdTack, twa: opt.upwind,
-                tacks: 1, gybes: 0
+                tacks: toStarboard, gybes: 0
             });
 
             // Two-tack option (the typical beat)
@@ -180,11 +184,11 @@ class SailCourseAnalyzer {
 
             options.push({
                 type: 'port_gybe', heading: portGybe, twa: opt.downwind,
-                tacks: 0, gybes: 1
+                tacks: 0, gybes: toPort
             });
             options.push({
                 type: 'starboard_gybe', heading: stbdGybe, twa: opt.downwind,
-                tacks: 0, gybes: 1
+                tacks: 0, gybes: toStarboard
             });
         }
 
@@ -229,13 +233,15 @@ class SailCourseAnalyzer {
         const best = sorted[0];
 
         const improvement = best.vmgTarget - (current.vmg || 0);
-        const changeWorthwhile = improvement > 0.3;
+        // Slower than the polar, but already on that course: trim, not steering
+        const onCourse = !best.tacks && !best.gybes && Math.abs(this._angleDiff(best.heading, current.heading)) < 10;
+        const changeWorthwhile = improvement > 0.3 && !onCourse;
 
         return {
             ...best,
             improvement: Math.round(improvement * 10) / 10,
             changeWorthwhile,
-            recommendation: this._generateRecommendation(best, current, changeWorthwhile)
+            recommendation: this._generateRecommendation({ ...best, improvement: Math.round(improvement * 10) / 10 }, current, changeWorthwhile)
         };
     }
 
@@ -246,7 +252,7 @@ class SailCourseAnalyzer {
             return { action: 'maintain', message: this.cm.t('course.maintain') };
         }
 
-        if (best.type === 'direct') {
+        if (!best.tacks && !best.gybes) {
             return {
                 action: 'alter_course', heading: best.heading,
                 message: this.cm.t('course.alter', { heading: best.heading })
@@ -257,7 +263,7 @@ class SailCourseAnalyzer {
             const cardinal = textUtils.bearingToCardinal(best.heading);
             return {
                 action: 'tack', heading: best.heading,
-                message: this.cm.t('course.tack', { heading: best.heading, cardinal, improvement: best.improvement || '?' })
+                message: this.cm.t('course.tack', { heading: best.heading, cardinal, improvement: best.improvement })
             };
         }
 
@@ -296,7 +302,7 @@ class SailCourseAnalyzer {
                 message: this.cm.t('course.advice.dead_run_vmg', { optAngle: laylines.optimalDownwindTWA }) });
         }
 
-        if (recommended.changeWorthwhile && recommended.type.includes('tack')) {
+        if (recommended.changeWorthwhile && recommended.tacks > 0) {
             advice.push({ type: 'layline', priority: 'high',
                 message: this.cm.t('course.advice.layline_tack', { heading: recommended.heading }) });
         }

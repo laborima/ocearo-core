@@ -118,6 +118,7 @@ Aucun n'est inclus ; sans eux, la fonction correspondante reste simplement muett
 | [`@signalk/set-system-time`](https://www.npmjs.com/package/@signalk/set-system-time) | Horloge système d'après le GPS | Un Raspberry Pi sans pile d'horloge est à l'heure fausse après chaque coupure : marées, jour/nuit et journal la suivent |
 | [`@signalk/signalk-autopilot`](https://www.npmjs.com/package/@signalk/signalk-autopilot) | API pilote automatique Signal K v2 | Pas de télécommande de pilote |
 | [`@meri-imperiumi/signalk-logbook`](https://www.npmjs.com/package/@meri-imperiumi/signalk-logbook) | Journal de bord partagé | Le journal local est utilisé à la place |
+| [`@meri-imperiumi/signalk-history-sqlite`](https://www.npmjs.com/package/@meri-imperiumi/signalk-history-sqlite) | Valeurs passées | La tendance du baromètre repart de zéro après un redémarrage |
 
 ---
 
