@@ -25,6 +25,15 @@ const DEPTH_ALARM_M = 2.5;
 /** The depth must rise this much above a threshold before its alert ends (swell). */
 const DEPTH_HYSTERESIS_M = 0.3;
 
+/** An instrument silent for this long is lost: its last value is not judged any more. */
+const DATA_LOST_MS = 60_000;
+
+/** Least time before a lost sounder is said again. */
+const DEPTH_LOST_REPEAT_MS = 30 * 60_000;
+
+/** Tanks to be emptied: full is the problem, not empty. */
+const WASTE_TANKS = ['wasteWater', 'blackWater'];
+
 /** Least time between two weather announcements, and between two weather log entries. */
 const WEATHER_REPEAT_MS = 30 * 60 * 1000;
 
@@ -87,6 +96,7 @@ class OrchestratorBrain {
         this.sailCourseAnalyzer = new SailCourseAnalyzer(app, config, this.llm, this.cm);
         this.sailSettingsAnalyzer = new SailSettingsAnalyzer(app, config, this.llm, this.cm);
         this.aisAnalyzer = new AISAnalyzer(app, config, this.voice, this.cm);
+        this.aisAnalyzer.getMode = () => this.state.mode;
         // Which collision alerts are said and logged (busy waters grouped)
         this.aisTraffic = new AisTrafficGate(config.ais?.traffic || {});
         this.failurePredictor = new FailurePredictor(app, config, this.llm, this.cm);
@@ -151,6 +161,10 @@ class OrchestratorBrain {
         // Avoids repeating the same advice every analysis cycle (e.g. every 120 s).
         this._spokenLog = new Map();
 
+        // Instruments the safety checks rely on: path → { timestamp, at }
+        this._instruments = new Map();
+        this._silentChecks = new Set();
+
         // Distress beacons being received: mmsi → { at, said, located }
         this._distress = new Map();
         this._announceRepeatMs = (config.alerts?.suppressionMinutes ?? 5) * 60_000;
@@ -166,6 +180,34 @@ class OrchestratorBrain {
     }
 
     /**
+     * Whether an instrument that used to answer has gone silent. Judged on the
+     * timestamp changing, not on its age: the clock of the Pi may be wrong.
+     * @param {string} path
+     * @param {boolean} present  the server has a value for it now
+     */
+    _isSilent(path, present) {
+        const now = Date.now();
+        const timestamp = this.signalkProvider.getTimestamp?.(path);
+        const known = this._instruments.get(path);
+        if (present && (!known || !timestamp || timestamp !== known.timestamp)) {
+            this._instruments.set(path, { timestamp, at: now });
+            return false;
+        }
+        return !!known && now - known.at > DATA_LOST_MS;
+    }
+
+    /** Say once that a safety check lost its data; `silent` false re-arms it */
+    _reportSilence(check, silent, repeatMs) {
+        if (!silent) {
+            this._silentChecks.delete(check);
+        } else if (!this._silentChecks.has(check) && this._shouldSpeak(`lost:${check}`, check, repeatMs)) {
+            // A contact that comes and goes is not said each time, only later
+            this._silentChecks.add(check);
+            this.voice.announce(this.cm.t(check), 'high', { safety: true });
+        }
+    }
+
+    /**
      * Monitor depth and raise warnings/alarms with TTS guidance.
      * Uses the depth below the keel when available, else below the transducer.
      */
@@ -175,11 +217,22 @@ class OrchestratorBrain {
         try {
             const vesselData = await this.signalkProvider.getVesselData();
             const depth = vesselData?.environment?.depth;
-            const belowKeel = typeof depth?.belowKeel === 'number' ? depth.belowKeel : null;
-            const belowTransducer = typeof depth?.belowTransducer === 'number' ? depth.belowTransducer : null;
-            const value = belowKeel ?? belowTransducer;
+            const live = (key) => {
+                const read = typeof depth?.[key] === 'number' ? depth[key] : null;
+                const silent = this._isSilent(`environment.depth.${key}`, read !== null);
+                return { value: silent ? null : read, silent };
+            };
+            const belowKeel = live('belowKeel');
+            const belowTransducer = live('belowTransducer');
+            const value = belowKeel.value ?? belowTransducer.value;
 
-            if (value == null) {
+            // Under way only: alongside, instruments are simply switched off. Not
+            // often: in deep water a sounder loses the bottom for hours.
+            const underway = this.modeManager.alertPolicy(this.state.mode).depth === 'continuous';
+            const lost = value === null && (belowKeel.silent || belowTransducer.silent);
+            this._reportSilence('depth.lost', underway && lost, DEPTH_LOST_REPEAT_MS);
+
+            if (value === null) {
                 return;
             }
 
@@ -244,7 +297,8 @@ class OrchestratorBrain {
      * At anchor: one warning per anchorage, as early as the tide allows
      * ("at low water around 14:10, about 2.1 m will remain"), then one alarm if
      * the depth really goes under the alarm threshold. The flags live with the
-     * anchor state, so a restart at anchor does not repeat them.
+     * anchor state, so a restart at anchor does not repeat them. Once the water
+     * is back the notification ends, and the alarm is ready for the next low water.
      */
     async _checkAnchoredDepth(value, warnThreshold, alarmThreshold) {
         const anchorState = this.anchorPlugin.anchorState;
@@ -257,7 +311,14 @@ class OrchestratorBrain {
             anchorState.setDepthAlerts({ ...flags, warn: true, alarm: true });
             return;
         }
-        if (flags.warn) return;
+        if (value < alarmThreshold && this.state.depthAlertLevel !== 'alarm') {
+            // Said before a restart: only shown again
+            this._writeDepthNotification('alarm', this.cm.t('anchor.depthAlarm', { depth: value.toFixed(1) }), value);
+            return;
+        }
+        const waterIsBack = value >= warnThreshold + DEPTH_HYSTERESIS_M;
+        if (flags.alarm && waterIsBack) anchorState.setDepthAlerts({ ...flags, alarm: false });
+        if (flags.warn && !(waterIsBack && this.state.depthAlertLevel !== null)) return;
 
         let tide = null;
         try {
@@ -266,6 +327,11 @@ class OrchestratorBrain {
             this.app.debug('Tide data unavailable for anchor depth check:', error.message);
         }
         const ahead = ModeManager.lowestDepthAhead(value, tide);
+        if (flags.warn) {
+            // The warning may be about a low water still to come
+            if (this.state.depthAlertLevel === 'alarm' || !ahead || ahead.depth >= warnThreshold) this._clearDepthNotification();
+            return;
+        }
         let message = null;
         if (ahead && ahead.depth < warnThreshold) {
             const time = ahead.time.toLocaleTimeString(this.cm.language === 'en' ? 'en-GB' : 'fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -284,12 +350,13 @@ class OrchestratorBrain {
      * Leave 'moored' once the boat really moves (see ModeManager).
      */
     checkModeTransition() {
-        if (!this.state.started || !this.autoMode) return;
+        if (!this.state.started) return;
         try {
             if (this._anchorToArm && this.anchorPlugin.dropHere()) {
                 this._anchorToArm = false;
                 this.voice.announce(this.cm.t('anchor.armed'), 'high', { safety: true });
             }
+            if (!this.autoMode) return;
             const vesselData = this.signalkProvider.getVesselData();
             const next = this.modeManager.observe({
                 sogMs: vesselData?.navigation?.speedOverGround,
@@ -386,6 +453,7 @@ class OrchestratorBrain {
         
         // Nobody would clear these alarms any more
         this._checkDistressBeacons([]);
+        this._clearDepthNotification();
 
         // Stop anchor plugin
         this.anchorPlugin.stop();
@@ -417,12 +485,10 @@ class OrchestratorBrain {
             this.checkDepthSafety();
         }, this.schedules.depthCheck);
 
-        // Automatic departure from 'moored'
-        if (this.autoMode) {
-            this.timers.modeCheck = setInterval(() => {
-                this.checkModeTransition();
-            }, this.schedules.modeCheck);
-        }
+        // Automatic departure from 'moored', and an anchor waiting for a position
+        this.timers.modeCheck = setInterval(() => {
+            this.checkModeTransition();
+        }, this.schedules.modeCheck);
         
         // Weather updates
         this.timers.weatherUpdate = setInterval(() => {
@@ -735,6 +801,14 @@ class OrchestratorBrain {
         try {
             const vesselData = this.signalkProvider.getVesselData();
             this._checkDistressBeacons(this.aisAnalyzer.findDistressBeacons(vesselData));
+            const { position, speedOverGround } = vesselData?.navigation || {};
+            const noPosition = this._isSilent('navigation.position', !!position);
+            const noSpeed = this._isSilent('navigation.speedOverGround', typeof speedOverGround === 'number');
+            const blind = (noPosition || noSpeed) && this.modeManager.alertPolicy(this.state.mode).collision;
+            this._reportSilence('ais.blind', blind);
+            // The last position known would give the wrong vessels as dangerous
+            if (blind) return;
+
             const result = this.aisAnalyzer.checkCollisionRisks(vesselData);
 
             this.state.aisTargetsInRange = result.totalInRange;
@@ -754,6 +828,7 @@ class OrchestratorBrain {
             }
 
             const gate = this.aisTraffic.update(result, Date.now());
+            this.aisAnalyzer.markAnnounced(gate.alerts);
 
             // Busy waters (a channel, a harbour approach): one grouped
             // announcement, repeated once, instead of an alarm per vessel
@@ -877,6 +952,7 @@ class OrchestratorBrain {
 
         try {
             const notifications = this.signalkProvider.getNotifications();
+            this.alertAnalyzer.noteEnded(notifications);
             const vesselData = await this.signalkProvider.getVesselData();
             const context = this._enrichedContext();
 
@@ -1101,11 +1177,8 @@ class OrchestratorBrain {
             const depth = env.depth?.belowKeel !== undefined && env.depth?.belowKeel !== null
                 ? env.depth.belowKeel.toFixed(1)
                 : null;
-            // Measured wind: true when available, otherwise apparent (== true at SOG 0)
-            const windMs = env.wind?.speedTrue ?? env.wind?.speedApparent;
-            const windSpeed = windMs !== undefined && windMs !== null
-                ? (windMs * 1.94384).toFixed(1)
-                : null;
+            // True wind, measured or worked out from the apparent wind
+            const windSpeed = Number.isFinite(vesselData.wind?.speed) ? vesselData.wind.speed.toFixed(1) : null;
             const windAngle = env.wind?.angleApparent !== undefined && env.wind?.angleApparent !== null
                 ? Math.round(env.wind.angleApparent * 180 / Math.PI)
                 : null;
@@ -1162,7 +1235,7 @@ class OrchestratorBrain {
         // Sail trim advice is meaningless alongside, and the LLM run behind it is
         // the heaviest recurring job on the Pi.
         if (!this.isUnderway()) return;
-        if (this.state.dnd !== 'off') return;
+        if (this.state.dnd === 'all') return;
         
         try {
             const vesselData = await this.signalkProvider.getVesselData();
@@ -1192,6 +1265,7 @@ class OrchestratorBrain {
             if (urgent && this._shouldSpeak('sail.urgent', urgent)) {
                 this.voice.speak(urgent, { priority: 'critical' });
             }
+            if (this.state.dnd !== 'off') return;
 
             // Course analysis if destination set
             // Tactical course options need the wind's direction, our heading and position
@@ -1479,6 +1553,20 @@ class OrchestratorBrain {
     }
 
     /**
+     * The crew chose "anchored": the anchor is where the boat is now, whatever
+     * the automatic mode setting. Without a position, checkModeTransition arms
+     * the alarm as soon as one comes.
+     */
+    _armAnchor() {
+        if (this.anchorPlugin.anchorState.isMonitoring()) return;
+        const waiting = this._anchorToArm;
+        this._anchorToArm = !this.anchorPlugin.dropHere();
+        if (this._anchorToArm && !waiting) {
+            this.voice.announce(this.cm.t('anchor.notArmed'), 'high', { safety: true });
+        }
+    }
+
+    /**
      * Update operating mode.
      * Notifies the anchor plugin so it can manage alarm lifecycle and
      * emit mode-change warnings if the anchor is still deployed.
@@ -1501,19 +1589,16 @@ class OrchestratorBrain {
             // The UI re-sends its mode; only remember that the crew chose it
             this.state.modeSource = source;
             this.modeManager.setMode(mode, source);
+            // Already "anchored", but with no anchor down: the crew means here
+            if (source === 'user' && mode === 'anchored') this._armAnchor();
             return;
         }
         this._anchorToArm = false;
 
-        if (source === 'user' && this.autoMode) {
-            const anchorState = this.anchorPlugin.anchorState;
-            if (mode === 'anchored' && !anchorState.isMonitoring()) {
-                if (!this.anchorPlugin.dropHere()) {
-                    // Armed by checkModeTransition as soon as a position comes
-                    this._anchorToArm = true;
-                    this.voice.announce(this.cm.t('anchor.notArmed'), 'high', { safety: true });
-                }
-            } else if (previousMode === 'anchored' && mode !== 'anchored' && anchorState.isMonitoring()) {
+        if (source === 'user') {
+            if (mode === 'anchored') {
+                this._armAnchor();
+            } else if (previousMode === 'anchored' && this.anchorPlugin.anchorState.isMonitoring()) {
                 this.anchorPlugin.raiseHere();
             }
         }
@@ -1963,12 +2048,14 @@ class OrchestratorBrain {
                         for (const [tankId, data] of Object.entries(tankData)) {
                             if (Number.isFinite(data?.currentLevel)) {
                                 const level = Math.round(data.currentLevel * 100);
+                                const margin = WASTE_TANKS.includes(tankType) ? 100 - level : level;
                                 const capacity = data.capacity || null;
                                 tanks[`${tankType}_${tankId}`] = {
                                     type: tankType,
                                     level: level,
+                                    margin,
                                     capacity: capacity,
-                                    status: level < 20 ? 'low' : level < 50 ? 'medium' : 'good'
+                                    status: margin < 20 ? 'low' : margin < 50 ? 'medium' : 'good'
                                 };
                             }
                         }
@@ -2094,7 +2181,7 @@ class OrchestratorBrain {
         
         if (analysisResults.tankLevels && config.includeTankLevels !== false) {
             const tanks = analysisResults.tankLevels;
-            const criticalTanks = Object.entries(tanks).filter(([_, tank]) => tank.level < 10);
+            const criticalTanks = Object.entries(tanks).filter(([_, tank]) => tank.margin < 10);
             const lowTanks = Object.entries(tanks).filter(([_, tank]) => tank.status === 'low');
             
             if (criticalTanks.length > 0) {

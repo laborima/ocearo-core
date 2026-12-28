@@ -77,3 +77,19 @@ test('course data: the next waypoint position is read through its Signal K node'
     assert.ok(Number.isFinite(c.bearing) && c.bearing > 50 && c.bearing < 70, `bearing ${c.bearing}`);
     assert.ok(c.distanceNM > 1 && c.distanceNM < 2);
 });
+
+test('without true wind, it is worked out from the apparent wind and our speed', () => {
+    const wind = (speedOverGround, angleApparent) => {
+        const self = {
+            navigation: { speedOverGround: { value: speedOverGround }, headingTrue: { value: 0 } },
+            environment: { wind: { speedApparent: { value: 5 }, angleApparent: { value: angleApparent } } },
+        };
+        const app = { debug: () => {}, error: () => {}, setPluginStatus: () => {}, getSelfPath: (p) => p.split('.').reduce((o, k) => o?.[k], self) };
+        const { speed, direction } = new SignalKProvider(app, 'ocearo-core').getVesselData().wind;
+        return [speed, direction];
+    };
+    // Apparent wind abeam at the speed of the boat: the true wind comes from 45 degrees further aft
+    assert.deepStrictEqual(wind(5, Math.PI / 2), [13.7, 135]);
+    assert.deepStrictEqual(wind(0, Math.PI / 2), [9.7, 90]);
+    assert.deepStrictEqual(wind(5, null), [undefined, undefined]);
+});

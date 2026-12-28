@@ -12,6 +12,8 @@
  *   - busy waters (several vessels at risk at once: a channel, a harbour
  *     approach): one grouped announcement, repeated once, then silence while
  *     it stays busy — except a vessel about to be on top of us;
+ *   - an alert that gets more urgent (rule 17: get ready, act now) is always
+ *     said for a single vessel, and so is the last minute before a collision;
  *   - back to calm: single-vessel alerts again, for the one nobody saw coming.
  *
  * Pure logic (no timers, no I/O): fed the analyzer's result and the time.
@@ -26,7 +28,8 @@ const DEFAULTS = {
     encounterEndMs: 5 * 60_000, // a vessel no longer at risk this long: new encounter
     // On top of us: always said, busy or not
     extremeCpaNm: 0.02,    // about 40 m
-    extremeTcpaMin: 1.5
+    extremeTcpaMin: 1.5,
+    sameAlertMs: 60_000    // least time before the same advice is said again
 };
 
 const atRisk = (t) => (t.risk === 'danger' || t.risk === 'caution') && t.category !== 'distress';
@@ -56,6 +59,16 @@ class AisTrafficGate {
         const { extremeCpaNm, extremeTcpaMin } = this.options;
         return Number.isFinite(alert.cpa) && Number.isFinite(alert.tcpa)
             && alert.cpa <= extremeCpaNm && alert.tcpa > 0 && alert.tcpa <= extremeTcpaMin;
+    }
+
+    /** Whether one alert is worth saying now, given what was said of that vessel */
+    _isDue(alert, encounter, now) {
+        const o = this.options;
+        if (encounter.announced > 0 && encounter.action === alert.action && now - encounter.at < o.sameAlertMs) return false;
+        if (this.isExtreme(alert)) return true;
+        // Busy waters: vessels pass close by; only the one that will not miss us
+        if (this.busy) return !!alert.lastCall && alert.cpa <= o.extremeCpaNm;
+        return encounter.announced < o.maxRepeats || !!alert.escalated;
     }
 
     /**
@@ -119,10 +132,10 @@ class AisTrafficGate {
         const alerts = [];
         for (const alert of result.alerts || []) {
             const e = this._encounters.get(keyOf(alert)) || { announced: 0, lastAtRisk: now };
-            const extreme = this.isExtreme(alert);
-            if (this.busy && !extreme) continue;
-            if (e.announced >= o.maxRepeats && !extreme) continue;
+            if (!this._isDue(alert, e, now)) continue;
             e.announced += 1;
+            e.at = now;
+            e.action = alert.action;
             this._encounters.set(keyOf(alert), e);
             alerts.push(alert);
         }

@@ -124,7 +124,8 @@ test('AIS analysis: a fishing vessel ahead, spoken with the rule and the action'
     assert.ok(result.alerts[0].message.length > 0);
     // Written for the logbook, spelled out for the voice
     assert.ok(result.alerts[0].speech.length > 0);
-    // Same situation 15 s later: within the cooldown, not repeated
+    // Same situation 15 s after it was said: within the cooldown, not repeated
+    ais.markAnnounced(result.alerts);
     assert.strictEqual(ais.checkCollisionRisks({ navigation: self.navigation }).alerts.length, 0);
 });
 
@@ -195,3 +196,15 @@ for (const c of CASES.encounters) {
         if (c.expect.neverPort) assert.ok(['unknown_caution', 'restricted_visibility', 'give_way_slow'].includes(r.action), r.action);
     });
 }
+
+test('rule 12: without the wind, no sailing vessel is told to stand on', () => {
+    // Bow to bow on opposite tacks: rule 15 would have said "stand on"
+    const crossing = (twd) => colregs.advise({
+        own: { course: 0, speed: 6, category: 'sail' },
+        target: { x: -800, y: 1500, course: 125, speed: 6, category: 'sail' },
+        twd, cpaNm: 0.05, tcpaMin: 6,
+    });
+    assert.deepStrictEqual([crossing(300).ownRole, crossing(300).rule], ['give-way', '12a-i']);
+    const unknown = crossing(null);
+    assert.deepStrictEqual([unknown.ownRole, unknown.rule, unknown.action], ['give-way', '12', 'unknown_caution']);
+});

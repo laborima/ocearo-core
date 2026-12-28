@@ -5,7 +5,7 @@
  * Handles subscriptions and data fetching from Signal K paths
  */
 
-const { skPaths, conversions } = require('../common');
+const { skPaths, conversions, trueWindFromApparent } = require('../common');
 
 class SignalKDataProvider {
   /**
@@ -312,7 +312,7 @@ class SignalKDataProvider {
 
   /**
    * Return current active notifications tracked
-   * @returns {Array<{path, state, message, timestamp, severity, method}>}
+   * @returns {Array<{path, state, message, timestamp, severity, method, status}>}
    */
   getNotifications() {
     const notifications = [];
@@ -328,7 +328,8 @@ class SignalKDataProvider {
             message: value.message || '',
             timestamp: value.timestamp || new Date().toISOString(),
             severity: value.state,
-            method: value.method || []
+            method: value.method || [],
+            status: value.status || null
           });
         }
       });
@@ -416,8 +417,9 @@ class SignalKDataProvider {
     if (windDir === undefined && heading !== undefined && num(env.wind?.angleTrueWater) !== undefined) {
       windDir = conversions.normalizeAngle(heading + conversions.radToDeg(env.wind.angleTrueWater));
     }
-    if (windDir === undefined && heading !== undefined && num(env.wind?.angleApparent) !== undefined) {
-      windDir = conversions.normalizeAngle(heading + conversions.radToDeg(env.wind.angleApparent));
+    const derivedWind = trueWindFromApparent(env.wind?.speedApparent, env.wind?.angleApparent, nav.speedOverGround);
+    if (windDir === undefined && heading !== undefined && num(derivedWind?.angle) !== undefined) {
+      windDir = conversions.normalizeAngle(heading + conversions.radToDeg(derivedWind.angle));
     }
 
     const depth = num(env.depth?.belowKeel) ?? num(env.depth?.belowTransducer);
@@ -438,7 +440,7 @@ class SignalKDataProvider {
       position: nav.position || undefined,
       depth: depth !== undefined ? Math.round(depth * 10) / 10 : undefined,
       wind: {
-        speed: kn(env.wind?.speedTrue) ?? kn(env.wind?.speedApparent),
+        speed: kn(env.wind?.speedTrue) ?? kn(derivedWind?.speed),
         direction: windDir !== undefined ? Math.round(windDir) : undefined,
         speedApparent: kn(env.wind?.speedApparent),
         angleApparent: deg(env.wind?.angleApparent),
@@ -742,6 +744,11 @@ class SignalKDataProvider {
       this._error('Error reading self branch', path, err);
       return undefined;
     }
+  }
+
+  /** Timestamp of a path, as published; undefined when the server gives none */
+  getTimestamp(path) {
+    return this.app?.getSelfPath?.(path)?.timestamp;
   }
 
   _getSelfPath(path) {

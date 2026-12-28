@@ -69,7 +69,9 @@ def main():
                     player.stdin.flush()
             finally:
                 player.stdin.close()
-                player.wait()
+                code = player.wait()
+            if code != 0:
+                raise RuntimeError(f"aplay failed with code {code}")
             _mark("done")
         except Exception as error:  # keep serving: one bad request must not kill the voice
             _log(f"piper server error: {error}")

@@ -66,8 +66,8 @@ const textUtils = {
           .replace(/\b[WO]N[WO]\b/g, 'Ouest-Nord-Ouest').replace(/\b[WO]S[WO]\b/g, 'Ouest-Sud-Ouest')
           .replace(/\bNE\b/g, 'Nord-Est').replace(/\bN[WO]\b/g, 'Nord-Ouest')
           .replace(/\bSE\b/g, 'Sud-Est').replace(/\bS[WO]\b/g, 'Sud-Ouest')
-          .replace(/\bN\b(?![À-ÿ])/g, 'Nord').replace(/\bS\b(?![À-ÿ])/g, 'Sud')
-          .replace(/\bE\b(?![À-ÿ])/g, 'Est').replace(/\b[WO]\b(?![À-ÿ])/g, 'Ouest')
+          .replace(/\bN\b(?!['’À-ÿ])/g, 'Nord').replace(/\bS\b(?!['’À-ÿ])/g, 'Sud')
+          .replace(/\bE\b(?!['’À-ÿ])/g, 'Est').replace(/\b[WO]\b(?!['’À-ÿ])/g, 'Ouest')
           // Supprime les répétitions accidentelles ("mètres mètres")
           .replace(/\b(mètres|nœuds|degrés|milles nautiques)(?:\s+\1\b)+/gi, '$1');
       } else {
@@ -284,7 +284,26 @@ const normaliseDestination = (destination) => {
   };
 };
 
+/**
+ * True wind from the masthead's apparent wind. Stopped, they are the same;
+ * under way the boat's own speed has to be taken off.
+ * @param {number} speed      apparent wind speed, m/s
+ * @param {number} angle      apparent wind angle, radians, > 0 on starboard
+ * @param {number} boatSpeed  m/s, unknown counts as stopped
+ * @returns {{ speed: number, angle: number }|null}  null when it cannot be told
+ */
+const STOPPED_MS = 0.5;
+const trueWindFromApparent = (speed, angle, boatSpeed) => {
+  if (!Number.isFinite(speed)) return null;
+  if (!Number.isFinite(boatSpeed) || boatSpeed < STOPPED_MS) return { speed, angle };
+  if (!Number.isFinite(angle)) return null;
+  const x = speed * Math.cos(angle) - boatSpeed;
+  const y = speed * Math.sin(angle);
+  return { speed: Math.hypot(x, y), angle: Math.atan2(y, x) };
+};
+
 module.exports = {
+  trueWindFromApparent,
   textUtils,
   conversions,
   skPaths,

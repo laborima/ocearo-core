@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **A GPS or a sounder that goes silent is said**, under way: the collision or shallow water alerts are off until it comes back.
+
+### Changed
+
+- **Two sailing vessels, wind direction unknown**: cautious advice, never "stand on".
+- **The gamepad turned off in the plugin settings stays off**, whatever was saved from the display.
+- **The voice speaks French by default**, like the rest of the plugin.
+
+### Fixed
+
+- **Last alerts before a collision** ("get ready", "act now") were dropped after two announcements.
+- **Anchor**: choosing *anchored* sets the anchor where the boat is, also with the automatic mode off or when the mode was already *anchored*.
+- **Alarms acknowledged or silenced on a display** are no longer said again.
+- **An alarm that ends and comes back** is said again, instead of being taken for the first one.
+- **Voice**: a sentence the sound card refused is said again, or by the other voice, instead of being counted as spoken.
+- **Under engine without engine data**, the boat is a power-driven vessel when the crew says so.
+- **Depth notification** cleared at the end of the alert at anchor, and when the plugin stops.
+- **True wind** worked out from the apparent wind and the speed of the boat; the apparent wind is no longer given for it under way.
+- **Racing and course advice**: pinching is judged on the angle of the boat, no tack advised onto the present tack, manoeuvre times read from the boat's file.
+- **Without the language model**, the computed advice (reef, course, weather) is said instead of a made-up sail plan.
+- **Barometer**: no more "falling fast" from a few minutes of sensor noise. **Battery**: no more repeats around the threshold.
+- **Logbook**: an entry edited replaces the original.
+- Waste tanks judged on the space left, a dangerous heel said in the "safety" do-not-disturb mode, "Value: null" and misread elisions in French.
+
 ## [1.4.1] - 2026-12-27
 
 Fixes from the code review by Carlos Fernández Arco (Tunatunes).

@@ -110,6 +110,8 @@ class ControllerManager {
         this.app = app;
 
         this._configPath = path.join(app.getDataDirPath(), 'ocearo-controller-config.json');
+        // Turned off in the plugin settings: nothing saved by the UI turns it on
+        this._offInSettings = options.controller?.enabled === false;
         this.config = this._mergeConfig(DEFAULT_CONFIG, options.controller);
 
         this.commander = new AutopilotCommander(app);
@@ -214,6 +216,7 @@ class ControllerManager {
         if (!overrides || typeof overrides !== 'object') return merged;
 
         if (typeof overrides.enabled === 'boolean') merged.enabled = overrides.enabled;
+        if (this._offInSettings) merged.enabled = false;
 
         if (overrides.mappings && typeof overrides.mappings === 'object') {
             const valid = knownLabels();
@@ -246,6 +249,8 @@ class ControllerManager {
         try {
             if (!fs.existsSync(this._configPath)) return;
             const saved = JSON.parse(fs.readFileSync(this._configPath, 'utf8'));
+            // Not a UI setting: older versions saved it, hiding the plugin settings
+            delete saved.engageHoldMs;
             this.config = this._mergeConfig(this.config, saved);
             this.app.debug('Controller configuration loaded');
         } catch (err) {
@@ -260,7 +265,10 @@ class ControllerManager {
     _save() {
         const tmp = `${this._configPath}.tmp`;
         try {
-            fs.writeFileSync(tmp, JSON.stringify(this.config, null, 2), 'utf8');
+            // What the plugin settings decide is not saved as a choice made in the UI
+            const saved = { ...this.config, engageHoldMs: undefined };
+            if (this._offInSettings) delete saved.enabled;
+            fs.writeFileSync(tmp, JSON.stringify(saved, null, 2), 'utf8');
             fs.renameSync(tmp, this._configPath);
         } catch (err) {
             this.app.error(`Could not save controller configuration: ${err.message}`);

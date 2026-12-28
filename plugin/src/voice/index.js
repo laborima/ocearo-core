@@ -42,6 +42,9 @@ const MAX_QUEUE = 12;
 /** Speech that keeps failing moves to the next backend after this many tries. */
 const MAX_FAILURES = 2;
 
+/** Synthesis and playback, on top of the watchdog: a long briefing is not a hang. */
+const MS_PER_CHARACTER = 150;
+
 /** How long a stop lets the current message (the farewell) finish. */
 const STOP_GRACE_MS = 5000;
 
@@ -58,7 +61,7 @@ class VoiceModule {
         this.dndMode = 'off';
 
         // Language used for TTS formatting (defaults to config language)
-        this.lang = config.language || 'en';
+        this.lang = config.language || 'fr';
         
         // Resolve Kokoro command with fallbacks if venv python is missing
         const kokoroCommand = fs.existsSync('/opt/kokoro/venv/bin/python3')
@@ -80,7 +83,7 @@ class VoiceModule {
             },
             piper: {
                 command: config.voice?.piper?.command || 'piper',
-                model: config.voice?.piper?.model || (config.language === 'fr' ? 'fr_FR-tom-medium' : 'en_US-joe-medium'),
+                model: config.voice?.piper?.model || (this.lang === 'fr' ? 'fr_FR-tom-medium' : 'en_US-joe-medium'),
                 modelPath: config.voice?.piper?.modelPath || '/opt/piper',
                 speed: config.voice?.piper?.speed || 1.0,
                 outputDevice: config.voice?.piper?.outputDevice || 'default',
@@ -92,7 +95,7 @@ class VoiceModule {
             },
             espeak: {
                 command: 'espeak-ng',
-                voice: config.voice?.espeak?.voice || (config.language === 'fr' ? 'fr' : 'en'),
+                voice: config.voice?.espeak?.voice || (this.lang === 'fr' ? 'fr' : 'en'),
                 speed: config.voice?.espeak?.speed || 175,
                 pitch: config.voice?.espeak?.pitch || 50,
                 outputDevice: config.voice?.espeak?.outputDevice || 'default'
@@ -108,6 +111,8 @@ class VoiceModule {
         this._stopped = false;
         this._nextTimer = null;
         this._failures = 0;
+        // Backend given up for the silent console: tried again (see processQueue)
+        this._givenUp = null;
 
         // Persistent Kokoro daemon (keeps the ONNX model resident between utterances)
         this.kokoroProc = null;
@@ -196,6 +201,7 @@ class VoiceModule {
      */
     async _useFallback() {
         const failed = this.backend;
+        this._givenUp ??= failed;
         this._failures = 0;
         this.backend = 'console';
         if (failed !== 'espeak' && failed !== 'console') {
@@ -286,7 +292,7 @@ class VoiceModule {
             if (line === '__OCEARO_TTS__:ready') {
                 this._kokoroReady = true;
             } else if (line === '__OCEARO_TTS__:done' || line === '__OCEARO_TTS__:error') {
-                this._resolveKokoroPending();
+                this._resolveKokoroPending(line.endsWith(':done'));
             }
         }
     }
@@ -334,8 +340,8 @@ class VoiceModule {
                 this._kokoroPending = null;
                 try { this.kokoroProc?.kill(); } catch { /* ignore */ }
                 this._teardownKokoro();
-                resolve();
-            }, (kokoroConfig.utteranceTimeoutSeconds || 30) * 1000);
+                resolve(false);
+            }, (kokoroConfig.utteranceTimeoutSeconds || 30) * 1000 + text.length * MS_PER_CHARACTER);
 
             this._kokoroPending = { resolve, timer };
 
@@ -529,6 +535,12 @@ class VoiceModule {
         const item = this.queue.shift();
         const { text, options } = item;
         let spoken = true;
+
+        // Nobody hears the console: a sound card may be back since the voice failed
+        if (this.backend === 'console' && this._givenUp && !item.triedWith) {
+            this.backend = this._givenUp;
+            this._failures = MAX_FAILURES - 1;
+        }
         
         try {
             switch (this.backend) {
@@ -566,6 +578,7 @@ class VoiceModule {
             }
         } else {
             this._failures = 0;
+            if (this.backend === this._givenUp) this._givenUp = null;
         }
         
         // Continue with next item
@@ -662,7 +675,7 @@ class VoiceModule {
             if (line === '__OCEARO_TTS__:ready') {
                 this._piperReady = true;
             } else if (line === '__OCEARO_TTS__:done' || line === '__OCEARO_TTS__:error') {
-                this._resolvePiperPending();
+                this._resolvePiperPending(line.endsWith(':done'));
             }
         }
     }
@@ -692,8 +705,8 @@ class VoiceModule {
                 this._piperPending = null;
                 try { this.piperProc?.kill(); } catch { /* ignore */ }
                 this._teardownPiper();
-                resolve();
-            }, piperConfig.utteranceTimeoutSeconds * 1000);
+                resolve(false);
+            }, piperConfig.utteranceTimeoutSeconds * 1000 + text.length * MS_PER_CHARACTER);
             this._piperPending = {
                 resolve: (spoken) => {
                     if (spoken) this.app.debug(`Piper Spoke: "${text}"`);

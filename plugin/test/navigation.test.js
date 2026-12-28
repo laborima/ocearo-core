@@ -86,3 +86,58 @@ test('polar: below the lightest wind of the table the boat slows down with it', 
     assert.strictEqual(cm.polar(0, 90), 0);
     assert.ok(cm.polar(lightest / 2, 90) < cm.polar(lightest, 90));
 });
+
+const D = Math.PI / 180;
+const KN = 1 / 1.94384;
+/** Racing advice for a boat in 12 knots of northerly, its mark at `bearing` */
+const race = (heading, bearing) => {
+    const racing = new RacingAnalyzer(app, { sailing: { useLLMAnalysis: false } }, llm, cm, null);
+    const angle = heading > 180 ? 360 - heading : -heading;
+    return racing.analyze(
+        { navigation: { headingTrue: heading * D, courseOverGroundTrue: heading * D, speedOverGround: 6 * KN }, environment: { wind: { speedTrue: 12 * KN, angleTrueWater: angle * D } } },
+        { nextPoint: { name: 'M' }, bearing, distanceNM: 3 });
+};
+
+test('racing: close-hauled on the right tack, no pinching and no tack onto the same tack', async () => {
+    const best = (await race(44, 10)).bestOption;
+    assert.deepStrictEqual([best.type, best.tacks], ['port_tack', 0]);
+    const { expertAdvice, speechText } = await race(best.heading, 10);
+    assert.deepStrictEqual(expertAdvice, []);
+    assert.match(speechText, new RegExp(`${best.heading}`));
+
+    const wrongTack = (await race(360 - best.heading, 10)).bestOption;
+    assert.deepStrictEqual([wrongTack.heading, wrongTack.tacks], [best.heading, 1]);
+    const text = (advice) => advice.map(a => a.message).join(' ');
+    assert.match(text((await race(360 - best.heading, 10)).expertAdvice), /Tack recommended/);
+    assert.ok(text((await race(30, 10)).expertAdvice).includes(cm.t('racing.advice.pinching')));
+});
+
+test('course: tack only onto the other tack, with the gain; the boat file gives the time it takes', async () => {
+    const SailCourse = require('../src/analyses/sailcourse');
+    const course = new SailCourse(app, { sailing: { useLLMAnalysis: false } }, llm, cm);
+    assert.deepStrictEqual(course.maneuverPenalty, { tack: 40, gybe: 30 });
+    assert.strictEqual(new RacingAnalyzer(app, {}, llm, cm, null).tackPenalty, 40);
+    const advise = async (heading) => (await course.analyzeCourse({ heading, speed: 3 }, 10, { speed: 12, direction: 0 }, {})).recommended;
+    const { heading } = await advise(0);
+    assert.strictEqual((await advise(heading)).changeWorthwhile, false, 'already on it');
+    const tack = await advise(360 - heading);
+    assert.deepStrictEqual([tack.recommendation.action, tack.changeWorthwhile], ['tack', true]);
+    assert.match(tack.recommendation.message, /improvement \d/);
+});
+
+test('without the AI, the reef advice is said, not a sail plan made up from the wind angle', async () => {
+    const LLM = require('../src/llm');
+    const off = new LLM(app, { language: 'en', llm: { enabled: false } }, cm);
+    const sail = new SailSettings(app, {}, off, cm);
+    const { analysis } = await sail.analyzeSailSettings({ heading: 0, speed: 6 }, { speed: 28, direction: 150 }, {});
+    assert.ok(analysis.includes(cm.t('sail.advice.reef_needed')), JSON.stringify(analysis));
+
+    const meteo = new MeteoAnalyzer(app, {}, off, null, null, cm);
+    const weather = { current: { windSpeed: 35, windDirection: 270 }, forecast: {} };
+    const assessment = meteo.assessConditions(weather, null, {});
+    const said = await meteo.generateAnalysis(weather, null, {}, {}, assessment);
+    assert.ok(said.speech.length > 0 && assessment.expertAdvice.length > 0);
+    assert.deepStrictEqual(said, meteo.getFallbackAnalysisText(weather, assessment));
+
+    assert.strictEqual(off.getFallbackAlertMessage({ message: 'Hatch open', value: null }), 'Alert: Hatch open');
+});

@@ -12,7 +12,7 @@
  * - LLM-powered strategic advice (FR/EN)
  */
 
-
+const { trueWindFromApparent } = require('../common');
 
 class RacingAnalyzer {
     /**
@@ -31,8 +31,8 @@ class RacingAnalyzer {
 
         // Manoeuvre penalties from boat config or defaults
         const boatPenalties = cm.boatValue('maneuverPenalties', {});
-        this.tackPenalty = boatPenalties.tack || config.sailing?.tackPenalty || 45;  // seconds
-        this.gybePenalty = boatPenalties.gybe || config.sailing?.gybePenalty || 30;  // seconds
+        this.tackPenalty = boatPenalties.tackSeconds || config.sailing?.tackPenalty || 45;  // seconds
+        this.gybePenalty = boatPenalties.gybeSeconds || config.sailing?.gybePenalty || 30;  // seconds
     }
 
     /**
@@ -55,8 +55,9 @@ class RacingAnalyzer {
 
             const first = (...values) => values.find(Number.isFinite);
             const headingRad = first(nav.headingTrue, nav.courseOverGroundTrue);
-            const windSpeedMs = first(env.wind?.speedTrue, env.wind?.speedApparent);
-            const windAngleRad = first(env.wind?.angleTrueWater, env.wind?.angleApparent);
+            const derived = trueWindFromApparent(env.wind?.speedApparent, env.wind?.angleApparent, nav.speedOverGround);
+            const windSpeedMs = first(env.wind?.speedTrue, derived?.speed);
+            const windAngleRad = first(env.wind?.angleTrueWater, derived?.angle);
             const bearingDeg = courseData.bearing;
             // Tactics on a made-up northerly or a mark dead ahead would be
             // worse than none
@@ -75,13 +76,17 @@ class RacingAnalyzer {
             // True Wind Angle toward the mark
             const twaMark = this._calculateTWA(bearingDeg, windDirDeg);
 
+            // The angle the boat itself sails: beating to a mark dead to windward
+            // is not pinching
+            const twaBoat = this._calculateTWA(headingDeg, windDirDeg);
+
             // Current VMG toward the mark
             const vmgMark = this._calculateVMGtoTarget(sogKts, cogDeg, bearingDeg);
 
             // Optimal VMG options from polar
             const windRange = this.cm.getWindRange(windSpeedKts);
             const optimalTWA = this.cm.getOptimalTWA(windRange);
-            const polarSpeed = this.cm.polar(windSpeedKts, twaMark);
+            const polarSpeed = this.cm.polar(windSpeedKts, twaBoat);
             const efficiency = polarSpeed > 0 ? Math.min(sogKts / polarSpeed, 1.5) : 0;
 
             // Laylines toward the mark
@@ -89,7 +94,7 @@ class RacingAnalyzer {
 
             // Course options
             const courseOptions = this._evaluateCourseOptions(
-                bearingDeg, windDirDeg, windSpeedKts, sogKts, windRange, optimalTWA
+                bearingDeg, windDirDeg, windSpeedKts, sogKts, windRange, optimalTWA, headingDeg
             );
             const bestOption = courseOptions[0];
 
@@ -104,7 +109,7 @@ class RacingAnalyzer {
 
             // Expert tactical advice (rule-based)
             const expertAdvice = this._generateTacticalAdvice(
-                { twaMark, vmgMark, sogKts, cogDeg, efficiency, pointOfSail: this.cm.getPointOfSail(twaMark) },
+                { twaBoat, vmgMark, sogKts, cogDeg, efficiency, pointOfSail: this.cm.getPointOfSail(twaMark) },
                 bestOption, laylines, windSpeedKts, windDirDeg, distanceNM
             );
 
@@ -183,7 +188,7 @@ class RacingAnalyzer {
 
     // ─── COURSE OPTIONS ───────────────────────────────────────────────────────
 
-    _evaluateCourseOptions(markBearing, windDir, windSpeedKts, currentSpeedKts, windRange, optimalTWA) {
+    _evaluateCourseOptions(markBearing, windDir, windSpeedKts, currentSpeedKts, windRange, optimalTWA, heading) {
         const options = [];
 
         const buildOption = (type, heading, tacks, gybes) => {
@@ -210,17 +215,21 @@ class RacingAnalyzer {
         };
 
         const directTWA = this._calculateTWA(markBearing, windDir);
+        // Wind on the port side = port tack: staying on it costs no manoeuvre
+        const onPort = this._angleDiff(heading, windDir) > 0;
+        const toPort = onPort ? 0 : 1;
+        const toStarboard = onPort ? 1 : 0;
 
         buildOption('direct', markBearing, 0, 0);
 
         if (directTWA < optimalTWA.upwind) {
-            buildOption('port_tack', this._normalizeAngle(windDir + optimalTWA.upwind), 1, 0);
-            buildOption('starboard_tack', this._normalizeAngle(windDir - optimalTWA.upwind), 1, 0);
+            buildOption('port_tack', this._normalizeAngle(windDir + optimalTWA.upwind), toPort, 0);
+            buildOption('starboard_tack', this._normalizeAngle(windDir - optimalTWA.upwind), toStarboard, 0);
         }
 
         if (directTWA > optimalTWA.downwind) {
-            buildOption('port_gybe', this._normalizeAngle(windDir + optimalTWA.downwind), 0, 1);
-            buildOption('starboard_gybe', this._normalizeAngle(windDir - optimalTWA.downwind), 0, 1);
+            buildOption('port_gybe', this._normalizeAngle(windDir + optimalTWA.downwind), 0, toPort);
+            buildOption('starboard_gybe', this._normalizeAngle(windDir - optimalTWA.downwind), 0, toStarboard);
         }
 
         return options.sort((a, b) => b.score - a.score);
@@ -239,7 +248,7 @@ class RacingAnalyzer {
                         || `Performance polaire faible (${Math.round(current.efficiency * 100)}%). Vérifier les réglages de voiles.`
                 });
             }
-            if (current.twaMark < 38) {
+            if (current.twaBoat < 38) {
                 advice.push({
                     type: 'tactical', priority: 'high',
                     message: this.cm.t('racing.advice.pinching') || 'Angle de près trop serré. Abattez pour accélérer.'
@@ -247,7 +256,7 @@ class RacingAnalyzer {
             }
         }
 
-        if (laylines.isDownwind && current.twaMark > 165) {
+        if (laylines.isDownwind && current.twaBoat > 165) {
             advice.push({
                 type: 'tactical', priority: 'medium',
                 message: this.cm.t('racing.advice.dead_run', { angle: laylines.optimalDownwindTWA })
@@ -255,8 +264,8 @@ class RacingAnalyzer {
             });
         }
 
-        if (bestOption && (bestOption.type.includes('tack') || bestOption.type.includes('gybe'))) {
-            const manoeuvre = bestOption.type.includes('tack') ? 'tack' : 'gybe';
+        if (bestOption && (bestOption.tacks > 0 || bestOption.gybes > 0)) {
+            const manoeuvre = bestOption.tacks > 0 ? 'tack' : 'gybe';
             advice.push({
                 type: 'manoeuvre', priority: 'high',
                 message: this.cm.t(`racing.advice.${manoeuvre}`, { heading: bestOption.heading })

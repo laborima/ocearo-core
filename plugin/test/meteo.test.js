@@ -62,3 +62,23 @@ test('forecast: chronological from the current hour; longitude 0 is a position',
         global.fetch = realFetch;
     }
 });
+
+test('pressure: the noise of a quarter of an hour is not a front, a real fall is', () => {
+    const trend = (from, to, minutes) => {
+        const m = meteo();
+        m._pressureHistory = [{ value: from, time: Date.now() - minutes * 60_000 }, { value: to, time: Date.now() }];
+        return m.analyzePressureTrend().trend;
+    };
+    assert.strictEqual(trend(1015, 1014.7, 16), 'steady');
+    assert.strictEqual(trend(1015, 1011, 30), 'falling_fast');
+    assert.strictEqual(trend(1015, 1013, 90), 'falling_fast');
+});
+
+test('apparent wind is not the true wind under way', () => {
+    // Motoring at 7 kn into 10 kn of wind: the masthead reads 17
+    const wind = (sog) => new WeatherProvider(appWith({
+        environment: { wind: { speedApparent: 17 * KN, angleApparent: 0 } }, navigation: { speedOverGround: sog * KN, headingTrue: 0 }
+    }), {})._readSensorData();
+    assert.strictEqual(Math.round(wind(7).windSpeed), 10);
+    assert.strictEqual(Math.round(wind(0).windSpeed), 17);
+});

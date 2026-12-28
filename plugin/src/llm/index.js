@@ -551,18 +551,12 @@ class LLMModule {
     }
 
     /**
-     * Analyze weather conditions
+     * Analyze weather conditions. Rejects without a model: the caller has the
+     * assessment, and says that instead.
      */
     async analyzeWeather(weatherData, vesselData, context = {}, extra = {}) {
-        try {
-            const prompt = this.buildWeatherPrompt(weatherData, vesselData, context, extra);
-            const result = await this.generateDualOutput(prompt, { temperature: 0.6 });
-            return result;
-        } catch (error) {
-            this.app.error('Failed to analyze weather with LLM:', error);
-            const fallback = this.getFallbackWeatherMessage(weatherData);
-            return { speech: fallback, text: fallback };
-        }
+        const prompt = this.buildWeatherPrompt(weatherData, vesselData, context, extra);
+        return this.generateDualOutput(prompt, { temperature: 0.6 });
     }
 
     /**
@@ -685,18 +679,12 @@ class LLMModule {
     }
 
     /**
-     * Get sail recommendations
+     * Get sail recommendations. Rejects without a model: the caller has the
+     * computed advice (reef, course), and says that instead.
      */
     async getSailRecommendations(vesselData, targetHeading, windData, extra = {}) {
-        try {
-            const prompt = this.buildSailPrompt(vesselData, targetHeading, windData, extra);
-            const result = await this.generateDualOutput(prompt, { temperature: 0.5 });
-            return result;
-        } catch (error) {
-            this.app.error('Failed to get sail recommendations:', error);
-            const fallback = this.getFallbackSailMessage(vesselData, windData);
-            return { speech: fallback, text: fallback };
-        }
+        const prompt = this.buildSailPrompt(vesselData, targetHeading, windData, extra);
+        return this.generateDualOutput(prompt, { temperature: 0.5 });
     }
 
     /**
@@ -753,51 +741,11 @@ class LLMModule {
      */
     getFallbackAlertMessage(alert) {
         return textUtils.formatTextForTTS(
-            this.cm.t('alerts.generic', {
+            this.cm.t(alert.value === null || alert.value === undefined ? 'alerts.message' : 'alerts.generic', {
                 message: alert.message,
                 value: alert.value
             }),
             this._lang
-        );
-    }
-
-    /**
-     * Fallback weather message
-     */
-    getFallbackWeatherMessage(weatherData) {
-        return textUtils.formatTextForTTS(
-            this.cm.t(Number.isFinite(weatherData.current.waveHeight) ? 'weather.current' : 'weather.current_no_waves', {
-                windSpeed: Number.isFinite(weatherData.current.windSpeed) ? Math.round(weatherData.current.windSpeed) : '?',
-                windDir: Number.isFinite(weatherData.current.windDirection)
-                    ? this._bearingToCardinal(weatherData.current.windDirection)
-                    : this.cm.t('weather.direction_unknown'),
-                waveHeight: Number.isFinite(weatherData.current.waveHeight) ? weatherData.current.waveHeight.toFixed(1) : ''
-            }),
-            this._lang
-        );
-    }
-
-    /**
-     * Fallback sail message
-     */
-    getFallbackSailMessage(vesselData, windData) {
-        const lang = this._lang;
-        const twa = this.calculateTWA(vesselData.heading, windData.direction);
-
-        if (lang === 'fr') {
-            let sailConfig = 'grand-voile et foc';
-            if (twa > 120) sailConfig = 'grand-voile et spinnaker';
-            if (twa < 45) sailConfig = 'grand-voile seule, au près serré';
-            return textUtils.cleanForTTS(
-                `Angle vent réel: ${twa} degrés. Configuration voiles suggérée: ${sailConfig}.`, 'fr'
-            );
-        }
-
-        let sailConfig = 'main and jib';
-        if (twa > 120) sailConfig = 'main and spinnaker';
-        if (twa < 45) sailConfig = 'main only, close hauled';
-        return textUtils.cleanForTTS(
-            `Current true wind angle: ${twa} degrees. Suggested sail configuration: ${sailConfig}.`, 'en'
         );
     }
 }

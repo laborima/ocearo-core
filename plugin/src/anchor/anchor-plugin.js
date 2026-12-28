@@ -207,7 +207,7 @@ class AnchorPlugin {
             }
 
             const radius = parseFloat(value);
-            if (isNaN(radius) || radius <= 0) {
+            if (!Number.isFinite(radius) || radius <= 0) {
                 return res.status(400).json({
                     state: 'FAILED',
                     statusCode: 400,
@@ -244,7 +244,7 @@ class AnchorPlugin {
             const rode = parseFloat(rodeLength);
             const depth = parseFloat(anchorDepth);
 
-            if (isNaN(rode) || rode <= 0 || isNaN(depth) || depth <= 0) {
+            if (!Number.isFinite(rode) || rode <= 0 || !Number.isFinite(depth) || depth <= 0) {
                 return res.status(400).json({
                     state: 'FAILED',
                     statusCode: 400,

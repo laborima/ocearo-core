@@ -55,3 +55,13 @@ test('an entry id cannot leave the logbook folder', async (t) => {
     await assert.rejects(store.setResource('../../evil', { text: 'x' }));
     await assert.rejects(store.getResource('../index'));
 });
+
+test('an edited entry replaces the original', async (t) => {
+    const { open } = setup(t);
+    const store = open();
+    const id = await store.addEntry({ text: 'Left La Rochele', datetime: '2026-07-04T08:00:00Z', depth: 6 });
+    assert.strictEqual(await store.addEntry({ id, text: 'Left La Rochelle' }), id);
+    const entries = await store.getAllEntries();
+    assert.deepStrictEqual(entries.map(e => [e.text, e.depth]), [['Left La Rochelle', 6]]);
+    assert.notStrictEqual(await store.addEntry({ id: 'unknown', text: 'other' }), 'unknown');
+});

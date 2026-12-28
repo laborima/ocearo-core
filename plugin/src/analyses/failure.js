@@ -14,6 +14,9 @@
 /** A problem that lasts is reported again after this long. */
 const REMINDER_MS = 30 * 60 * 1000;
 
+/** Volts above a threshold before its problem is over */
+const VOLTAGE_HYSTERESIS = 0.2;
+
 class FailurePredictor {
     constructor(app, config, llm, cm) {
         this.app = app;
@@ -34,6 +37,9 @@ class FailurePredictor {
                 serviceInterval: 3600 * 100 // 100 hours in seconds
             }
         };
+
+        // Batteries under a voltage threshold: id → 'low_voltage' | 'voltage_dropping'
+        this._lowBatteries = new Map();
 
         // The problems last reported, so a lasting one is not reported every minute
         this._reported = { situation: '', at: 0 };
@@ -92,9 +98,16 @@ class FailurePredictor {
         for (const [id, battery] of Object.entries(vesselData.electrical.batteries)) {
             // Check voltage
             if (Number.isFinite(battery.voltage)) {
-                if (battery.voltage < this.thresholds.battery.minVoltage) {
+                // A fridge starting and stopping swings the voltage around the threshold
+                const previous = this._lowBatteries.get(id);
+                const { minVoltage } = this.thresholds.battery;
+                if (battery.voltage < minVoltage + (previous === 'low_voltage' ? VOLTAGE_HYSTERESIS : 0)) {
+                    this._lowBatteries.set(id, 'low_voltage');
                     issues.push({ system: `battery_${id}`, type: 'low_voltage', value: battery.voltage });
-                } else if (battery.voltage < this.thresholds.battery.minVoltage + 0.4) {
+                } else if (battery.voltage >= minVoltage + 0.4 + (previous ? VOLTAGE_HYSTERESIS : 0)) {
+                    this._lowBatteries.delete(id);
+                } else {
+                    this._lowBatteries.set(id, 'voltage_dropping');
                     warnings.push({ system: `battery_${id}`, type: 'voltage_dropping', value: battery.voltage });
                 }
             }

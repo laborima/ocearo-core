@@ -41,6 +41,13 @@ const ACTION_URGENCY = {
     restricted_visibility: 2, unknown_caution: 1, stand_on_ready: 2, stand_on_act: 3,
 };
 
+/**
+ * Closer than half the danger distance in less than this: act now, whatever
+ * our role (rule 17b, and the last call when we should have given way)
+ */
+const LAST_CALL_MIN = 4;
+const LAST_CALL_URGENCY = 3;
+
 /** Risk ordering for sorting targets (most dangerous first) */
 const RISK_ORDER = { danger: 0, caution: 1, watch: 2, safe: 3 };
 
@@ -69,7 +76,7 @@ class AISAnalyzer {
         // Suppression: don't re-announce same vessel within N minutes, unless
         // the action required becomes more urgent (rule 17: act now)
         this._announced = new Map();
-        this._lastAction = new Map();
+        this._lastUrgency = new Map();
         this.announceCooldown = (config.ais?.announceCooldownMinutes ?? 5) * 60_000;
     }
 
@@ -96,7 +103,9 @@ class AISAnalyzer {
             speed: ownMotion.sog,
             category: colregs.ownCategory(this._ownStatus()),
         };
-        const twd = this._selfNumber('environment.wind.directionTrue', 180 / Math.PI);
+        // Many boats publish only the wind angle: the provider derives the direction
+        const twd = this._selfNumber('environment.wind.directionTrue', 180 / Math.PI)
+            ?? ownVessel?.wind?.direction ?? null;
         const visibilityM = this._selfNumber('environment.outside.visibility', 1);
         const visibilityNm = Number.isFinite(visibilityM) ? visibilityM / NM : null;
 
@@ -243,13 +252,12 @@ class AISAnalyzer {
         for (const target of dangerous) {
             const key = target.mmsi || target.name;
             const lastAnnounce = this._announced.get(key);
-            const escalated = ACTION_URGENCY[target.action] > (ACTION_URGENCY[this._lastAction.get(key)] ?? -1);
-            this._lastAction.set(key, target.action);
-            if (lastAnnounce && (Date.now() - lastAnnounce) < this.announceCooldown && !escalated) {
+            const lastCall = target.cpa < this.dangerCPA / 2 && target.tcpa > 0 && target.tcpa < LAST_CALL_MIN;
+            const urgency = lastCall ? LAST_CALL_URGENCY : ACTION_URGENCY[target.action] ?? 0;
+            const escalated = this._lastUrgency.has(key) && urgency > this._lastUrgency.get(key);
+            if (lastAnnounce && (Date.now() - lastAnnounce) < this.announceCooldown && !escalated && !lastCall) {
                 continue;
             }
-
-            this._announced.set(key, Date.now());
 
             const alert = {
                 type: 'collision_risk',
@@ -259,6 +267,9 @@ class AISAnalyzer {
                 role: target.role,
                 rule: target.rule,
                 action: target.action,
+                urgency,
+                escalated,
+                lastCall,
                 cpa: target.cpa,
                 tcpa: target.tcpa,
                 range: target.range,
@@ -284,6 +295,19 @@ class AISAnalyzer {
             alerts,
             speech
         };
+    }
+
+    /**
+     * Start the cooldown of the alerts really given: the traffic gate may have
+     * held some back, and those must stay free to be said.
+     * @param {Array} alerts  alerts let through by AisTrafficGate
+     */
+    markAnnounced(alerts) {
+        for (const alert of alerts) {
+            const key = alert.mmsi || alert.target;
+            this._announced.set(key, Date.now());
+            this._lastUrgency.set(key, alert.urgency);
+        }
     }
 
     /**
@@ -359,18 +383,24 @@ class AISAnalyzer {
 
     // ────────── OWN STATUS ──────────
 
-    /** Our navigation status and whether an engine turns (rule 3: motor-sailing is power) */
+    /**
+     * Our navigation status and whether an engine turns (rule 3: motor-sailing
+     * is power). Without any engine data, the mode the boat is in tells.
+     */
     _ownStatus() {
         const navState = this._selfValue('navigation.state');
         let engineRunning = false;
+        let engineKnown = false;
         const propulsion = this._selfValue('propulsion');
         if (propulsion && typeof propulsion === 'object') {
             for (const engine of Object.values(propulsion)) {
                 const rev = engine?.revolutions?.value ?? engine?.revolutions;
                 const state = engine?.state?.value ?? engine?.state;
                 if ((typeof rev === 'number' && rev > 1) || state === 'started') engineRunning = true;
+                if (typeof rev === 'number' || typeof state === 'string') engineKnown = true;
             }
         }
+        if (!engineKnown && this.getMode?.() === 'motoring') engineRunning = true;
         return { navState, engineRunning, sailboat: this.config.boatType !== 'motor' };
     }
 
@@ -582,7 +612,7 @@ class AISAnalyzer {
         for (const [key, time] of this._announced) {
             if (now - time > this.announceCooldown * 3) {
                 this._announced.delete(key);
-                this._lastAction.delete(key);
+                this._lastUrgency.delete(key);
             }
         }
     }
@@ -590,7 +620,7 @@ class AISAnalyzer {
     /** Forget what was announced: nothing was said aloud, alongside or at anchor */
     resetAnnouncements() {
         this._announced.clear();
-        this._lastAction.clear();
+        this._lastUrgency.clear();
     }
 }
 

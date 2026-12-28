@@ -178,3 +178,10 @@ test('REST: reposition by hand: previewed, applied, undone, and only once', (t) 
         assert.strictEqual(call(plugin, 'post', reposition, { ...body, bearing }).status, 400, String(bearing));
     }
 });
+
+test('REST: an endless radius is refused, the drag alarm would never sound', (t) => {
+    const { plugin } = setup(t, { paths: { 'navigation.position': at(HERE) } });
+    const before = plugin.anchorState.maxRadius;
+    assert.strictEqual(call(plugin, 'post', '/navigation/anchor/radius', { value: 'Infinity' }).status, 400);
+    assert.strictEqual(plugin.anchorState.maxRadius, before);
+});

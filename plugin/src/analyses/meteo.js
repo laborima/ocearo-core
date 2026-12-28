@@ -267,8 +267,10 @@ class MeteoAnalyzer {
             return { trend: 'unknown', change3h: null, interpretation: 'insufficient_data' };
         }
 
-        const rate = (latest.value - oldest.value) / hourSpan;
-        const change3h = Math.round(rate * 3 * 10) / 10;
+        // Under an hour, only what was really measured: stretched to three
+        // hours, the noise of the sensor looks like a front
+        const change = latest.value - oldest.value;
+        const change3h = Math.round((hourSpan < 1 ? change : change / hourSpan * 3) * 10) / 10;
 
         let trend = 'steady';
         let interpretation = 'stable_conditions';
