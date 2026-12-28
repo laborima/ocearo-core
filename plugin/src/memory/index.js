@@ -4,6 +4,7 @@
  */
 
 const fs = require('fs').promises;
+const os = require('os');
 const path = require('path');
 
 class MemoryManager {
@@ -20,7 +21,7 @@ class MemoryManager {
         } else if (app.config && app.config.configPath) {
             this.dataDir = path.join(app.config.configPath, 'plugin-config-data', 'ocearo-core', 'memory');
         } else {
-            this.dataDir = '/home/node/.signalk/plugin-config-data/ocearo-core/memory';
+            this.dataDir = path.join(os.homedir(), '.signalk', 'plugin-config-data', 'ocearo-core', 'memory');
         }
         this.legacyDir = app.config?.configPath
             ? path.join(path.dirname(app.config.configPath), 'ocearo-core')
