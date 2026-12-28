@@ -413,14 +413,17 @@ module.exports = function(app) {
                     // Heard on board: the 'console' voice only writes to the server's log
                     voice: !!components.voice?.enabled && components.voice.backend !== 'console',
                     llm: components.llm?.isConnected() || false
-                }
+                },
+                // What the crew hears from here: a display sounds the rest itself
+                speaks: brain?.speaks() || { alarms: false, collisions: false },
+                watches: brain?.watches() || {}
             };
             
             // Determine overall health
             const criticalComponents = ['brain', 'signalk', 'memory'];
             const allCriticalHealthy = criticalComponents.every(c => health.components[c]);
             
-            if (!allCriticalHealthy) {
+            if (!allCriticalHealthy || Object.values(health.watches).some(({ ok }) => !ok)) {
                 health.status = 'degraded';
             }
             

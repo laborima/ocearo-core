@@ -18,6 +18,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **A safety watch that keeps failing** (depth, collisions, alarms, engine, mode) is said, and shown in the plugin status and in `/health`, instead of stopping silently. An alarm that cannot be analysed is said as it came.
+- **A new engine or battery failure, or a dangerous heel,** is said at once, without waiting for the language model to finish.
+- **eSpeak stuck on the sound card** is given up after a moment instead of holding every message behind it, and a text starting with a dash is said.
+- **A stopped vessel without a course** never makes the advice "stand on".
+- **The displays know what the voice really says** (`speaks` in `/health`), and sound the rest themselves.
 - **Last alerts before a collision** ("get ready", "act now") were dropped after two announcements.
 - **Anchor**: choosing *anchored* sets the anchor where the boat is, also with the automatic mode off or when the mode was already *anchored*.
 - **Alarms acknowledged or silenced on a display** are no longer said again.

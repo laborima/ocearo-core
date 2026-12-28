@@ -156,11 +156,15 @@ class AISAnalyzer {
             const north = (tgtPos.latitude - ownPos.latitude) * 60 * NM;
             const east = (tgtPos.longitude - ownPos.longitude) * 60 * NM * Math.cos(ownPos.latitude * Math.PI / 180);
             const distress = colregs.isDistressBeacon(target);
+            const category = colregs.targetCategory(target);
+            // Stopped, a vessel sends no course. No side can be told from a made-up
+            // one: both face each other, and nobody counts on the other to keep clear
+            const bothCourses = ownCog !== null && Number.isFinite(target.cog);
             const advice = distress ? NO_ADVICE : colregs.advise({
-                own,
+                own: ownCog === null ? { ...own, course: bearing } : own,
                 target: {
-                    x: east, y: north, course: targetMotion.cog, speed: targetMotion.sog,
-                    category: colregs.targetCategory(target),
+                    x: east, y: north, course: Number.isFinite(target.cog) ? targetMotion.cog : (bearing + 180) % 360, speed: targetMotion.sog,
+                    category: bothCourses || category === 'restricted' ? category : 'unknown',
                 },
                 twd,
                 cpaNm: cpaResult.cpa,
@@ -186,7 +190,7 @@ class AISAnalyzer {
                 rule: advice.rule,
                 reason: advice.reason,
                 action: advice.action,
-                category: distress ? 'distress' : colregs.targetCategory(target),
+                category: distress ? 'distress' : category,
                 position: tgtPos,
                 sog: target.sog,
                 cog: target.cog

@@ -1,5 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const VoiceModule = require('../src/voice');
 
 /** A voice that records what it says; `say` may be replaced to fail or to wait */
@@ -165,4 +168,40 @@ class PiperVoice:
     }).stdout.trim().split('\n').at(-1);
     assert.strictEqual(answer(0), '__OCEARO_TTS__:done');
     assert.strictEqual(answer(1), '__OCEARO_TTS__:error');
+});
+
+/** A stand-in for eSpeak: a script that does what `body` says */
+const fakeEspeak = (t, voice, body) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocearo-voice-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const command = path.join(dir, 'espeak');
+    fs.writeFileSync(command, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    voice.backends.espeak.command = command;
+    return dir;
+};
+
+test('eSpeak: a text starting with a dash is said, not taken for an option', async (t) => {
+    const { voice } = setup(t);
+    const dir = fakeEspeak(t, voice, 'echo "$@" > "$(dirname "$0")/args"; cat > "$(dirname "$0")/text"');
+    await voice.speakWithEspeak('-w/tmp/x.wav hello', {});
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'text'), 'utf8'), '-w/tmp/x.wav hello');
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, 'args'), 'utf8'), /hello/);
+});
+
+test('eSpeak: stuck on the sound card, it is given up', async (t) => {
+    const { voice } = setup(t);
+    fakeEspeak(t, voice, 'exec sleep 30');
+    voice.espeakTimeoutMs = 100;
+    await assert.rejects(voice.speakWithEspeak('', {}), /eSpeak failed/);
+});
+
+test('heard or not: a voice off, failing or on the console is not; do not disturb is a choice', (t) => {
+    const { voice } = setup(t);
+    assert.strictEqual(voice.canBeHeard(), false);
+    voice.backend = 'piper';
+    assert.strictEqual(voice.canBeHeard(), true);
+    voice.setDnd('all');
+    assert.strictEqual(voice.canBeHeard(), true);
+    voice._failures = 1;
+    assert.strictEqual(voice.canBeHeard(), false);
 });

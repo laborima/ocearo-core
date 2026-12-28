@@ -44,6 +44,7 @@ const MAX_FAILURES = 2;
 
 /** Synthesis and playback, on top of the watchdog: a long briefing is not a hang. */
 const MS_PER_CHARACTER = 150;
+const ESPEAK_TIMEOUT_MS = 15_000;
 
 /** How long a stop lets the current message (the farewell) finish. */
 const STOP_GRACE_MS = 5000;
@@ -111,6 +112,7 @@ class VoiceModule {
         this._stopped = false;
         this._nextTimer = null;
         this._failures = 0;
+        this.espeakTimeoutMs = ESPEAK_TIMEOUT_MS;
         // Backend given up for the silent console: tried again (see processQueue)
         this._givenUp = null;
 
@@ -433,7 +435,7 @@ class VoiceModule {
 
     _testEspeakCommand(command) {
         return new Promise((resolve, reject) => {
-            const espeakProcess = spawn(command, ['--version']);
+            const espeakProcess = spawn(command, ['--version'], { timeout: ESPEAK_TIMEOUT_MS, killSignal: 'SIGKILL' });
 
             espeakProcess.on('error', (error) => {
                 if (error.code === 'ENOENT') {
@@ -804,12 +806,20 @@ class VoiceModule {
                 '-v', options.voice || espeakConfig.voice,
                 '-s', String(options.speed || espeakConfig.speed),
                 '-p', String(options.pitch || espeakConfig.pitch),
-                text
+                // Not as an argument: a text starting with a dash is an option there
+                '--stdin'
             ];
-            
-            const process = spawn(espeakConfig.command, args, { env: audioEnv });
-            
+
+            // Stuck on the sound card, it would hold every message behind it
+            const process = spawn(espeakConfig.command, args, {
+                env: audioEnv,
+                timeout: this.espeakTimeoutMs + text.length * MS_PER_CHARACTER,
+                killSignal: 'SIGKILL'
+            });
+
             process.on('error', reject);
+            process.stdin.on('error', (error) => this.app.debug(`eSpeak stdin: ${error.message}`));
+            process.stdin.end(text);
             
             process.on('close', (code) => {
                 if (code === 0) {
@@ -874,6 +884,14 @@ class VoiceModule {
      */
     announce(text, priority = 'normal', options = {}) {
         return this.speak(text, { ...options, priority });
+    }
+
+    /**
+     * Whether the voice can reach the crew: false for one that is failing too.
+     * Do not disturb is the crew's own choice: the displays keep quiet with it.
+     */
+    canBeHeard() {
+        return this.enabled && !this._stopped && this.backend !== 'console' && this._failures === 0;
     }
 
     /**

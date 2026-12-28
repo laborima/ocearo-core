@@ -396,6 +396,13 @@
     "alarm": "Alerte profondeur, {depth} mètres. Remonte la dérive et sors de la zone.",
     "lost": "Plus de mesure du sondeur : les alertes de profondeur sont arrêtées jusqu'à son retour."
   },
+  "watch": {
+    "depth": "Attention : la surveillance de la profondeur ne marche plus. Surveillez le sondeur.",
+    "ais": "Attention : la surveillance des collisions ne marche plus. Surveillez le trafic.",
+    "alerts": "Attention : les alarmes ne peuvent plus être lues. Surveillez les instruments.",
+    "failures": "Attention : la surveillance du moteur et des batteries ne marche plus. Surveillez les jauges.",
+    "mode": "Attention : la surveillance du mode ne marche plus. Vérifiez que l'alarme de mouillage est active."
+  },
   "controller": {
     "holdFailed": "Attention : le pilote n'a pas pris le maintien de cap. Reprenez la barre ou vérifiez le cap."
   }

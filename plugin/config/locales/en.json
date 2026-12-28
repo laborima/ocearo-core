@@ -396,6 +396,13 @@
     "alarm": "Depth alarm, {depth} metres. Raise the keel and leave the area.",
     "lost": "No more depth from the sounder: shallow water alerts are off until it comes back."
   },
+  "watch": {
+    "depth": "Warning: the depth watch no longer works. Watch the sounder.",
+    "ais": "Warning: the collision watch no longer works. Watch the traffic.",
+    "alerts": "Warning: alarms can no longer be read. Watch the instruments.",
+    "failures": "Warning: the engine and battery watch no longer works. Watch the gauges.",
+    "mode": "Warning: the mode watch no longer works. Check that the anchor alarm is armed."
+  },
   "controller": {
     "holdFailed": "Warning: the autopilot did not take the heading hold. Take the helm or check the heading."
   }

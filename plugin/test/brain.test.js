@@ -10,6 +10,7 @@ const setup = (t, config = {}) => {
     const world = { vessel: {}, notifications: [], alerts: [], position: null };
     const app = {
         debug() {}, error() {}, getDataDirPath: () => '/nonexistent',
+        setPluginError: (m) => { world.pluginError = m; }, setPluginStatus: (m) => { world.pluginError = null; world.status = m; },
         getSelfPath: (p) => (p === 'navigation.position' ? world.position : undefined),
         getPath: () => world.vessels || {}, selfId: 'me', handleMessage() {}, subscriptionmanager: { subscribe() {} }
     };
@@ -26,7 +27,8 @@ const setup = (t, config = {}) => {
         llm: { isConnected: () => true, processAlert: () => new Promise(() => {}), generateDualOutput: async () => { world.llm = (world.llm || 0) + 1; return { speech: 'cause', text: 'cause' }; } },
         voice: {
             speak: (text, o = {}) => { said.push([text, o.priority]); },
-            announce: (text, priority) => { said.push([text, priority]); }
+            announce: (text, priority) => { said.push([text, priority]); },
+            canBeHeard: () => world.silent !== true
         },
         configManager: new ConfigManager(app, { language: 'en' }),
         logbookManager: { logAnalysis: async (type, data) => { logged.push([type, data]); } }
@@ -328,4 +330,75 @@ test('an empty waste tank is good news, a full one is not', async (t) => {
     brain.signalkProvider._getSelfBranch = (path) => (path in levels ? { 0: { currentLevel: levels[path] } } : undefined);
     const tanks = await brain.getTankLevels();
     assert.deepStrictEqual([tanks.fuel_0.status, tanks.blackWater_0.status, tanks.wasteWater_0.status], ['low', 'good', 'low']);
+});
+
+test('a safety check that keeps failing is said once, shown, and forgotten when it works again', async (t) => {
+    const { brain, world, said } = setup(t);
+    const read = brain.signalkProvider.getVesselData;
+    brain.signalkProvider.getVesselData = () => { throw new Error('odd data'); };
+    await brain.checkAIS();
+    await brain.checkAIS();
+    assert.deepStrictEqual(said, []);
+    for (let i = 0; i < 4; i++) await brain.checkAIS();
+    assert.deepStrictEqual(said, [['Warning: the collision watch no longer works. Watch the traffic.', 'critical']]);
+    assert.match(world.pluginError, /"ais".*odd data/);
+    assert.strictEqual(brain.watches().ais.ok, false);
+    assert.deepStrictEqual(brain.speaks(), { alarms: true, collisions: false });
+
+    brain.signalkProvider.getVesselData = read;
+    await brain.checkAIS();
+    assert.strictEqual(world.pluginError, null);
+    assert.strictEqual(brain.watches().ais.ok, true);
+    assert.deepStrictEqual(brain.speaks(), { alarms: true, collisions: true });
+});
+
+test('an alarm that cannot be analysed is said as it came, once, and does not hide the others', async (t) => {
+    const { brain, world, said } = setup(t);
+    const analyse = brain.alertAnalyzer.processAlert.bind(brain.alertAnalyzer);
+    brain.alertAnalyzer.processAlert = async (n, ...rest) => {
+        if (n.path.endsWith('bilge')) throw new Error('odd alarm');
+        return analyse(n, ...rest);
+    };
+    world.notifications = [
+        { path: 'notifications.bilge', state: 'alarm', message: 'Water in the bilge' },
+        { path: 'notifications.navigation.anchor.drag', state: 'emergency', message: 'Anchor dragging' }
+    ];
+    await brain.checkAlerts();
+    await brain.checkAlerts();
+    assert.deepStrictEqual(said.map(([text]) => text).sort(), ['Alert: Anchor dragging', 'Water in the bilge']);
+});
+
+test('the displays are told when the voice does not say the alarms', (t) => {
+    assert.strictEqual(setup(t, { alerts: { speakAlarms: false } }).brain.speaks().alarms, false);
+    assert.strictEqual(setup(t, { alerts: { speakAlarms: false } }).brain.speaks().collisions, true);
+    assert.strictEqual(setup(t, { ais: { enabled: false } }).brain.speaks().collisions, false);
+    const { brain, world } = setup(t);
+    world.silent = true;
+    assert.deepStrictEqual(brain.speaks(), { alarms: false, collisions: false });
+});
+
+test('a new failure is said while the AI still explains the last one', async (t) => {
+    const { brain, world, said } = setup(t);
+    brain.llm.generateDualOutput = () => new Promise(() => {});
+    brain.failurePredictor.explain = () => new Promise(() => {});
+    world.vessel = { electrical: { batteries: { house: { voltage: 11 } } } };
+    await brain.checkFailures();
+    const before = said.length;
+    assert.ok(before > 0);
+    world.vessel = { ...world.vessel, propulsion: { main: { revolutions: 30, oilPressure: 20000 } } };
+    await brain.checkFailures();
+    assert.ok(said.length > before);
+});
+
+test('a dangerous heel is said while the sail analysis waits for the AI', async (t) => {
+    const { brain, world, said } = setup(t);
+    world.vessel = { wind: { speed: 10, direction: 0 }, speed: 5 };
+    brain.sailSettingsAnalyzer.analyzeSailSettings = () => new Promise(() => {});
+    brain.sailSettingsAnalyzer.urgentMessage = () => world.urgent;
+    brain.analyzeSailing();
+    await new Promise(resolve => setImmediate(resolve));
+    world.urgent = 'Dangerous heel';
+    brain.analyzeSailing();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepStrictEqual(said, [['Dangerous heel', 'critical']]);
 });

@@ -255,13 +255,18 @@ class AlertAnalyzer {
         return /depth|shallow|closestapproach|collision|\bcpa\b/i.test(String(alert?.key || ''));
     }
 
+    /** Whether the settings let the alarms be spoken at all */
+    speaksAlarms() {
+        return this.config.alertMode !== 'silent' && this.config.alerts?.speakAlarms !== false;
+    }
+
     /**
      * Determine if alert should be spoken
      */
     shouldSpeak(alert) {
         const mode = this.config.alertMode || 'smart';
 
-        if (mode === 'silent' || this.config.alerts?.speakAlarms === false) {
+        if (!this.speaksAlarms()) {
             return false;
         }
 

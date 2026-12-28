@@ -26,6 +26,17 @@ test('a missing speed or course gives no made-up collision', () => {
     }
 });
 
+test('a stopped vessel without a course is a danger we keep clear of', () => {
+    const [target] = analyze(vessel({ speedOverGround: { value: 0 } }));
+    assert.strictEqual(target.risk, 'danger');
+    assert.deepStrictEqual([target.role, target.reason], ['give-way', 'unknown_vessel']);
+});
+
+test('stopped ourselves without a course, we are not told to stand on', () => {
+    const [target] = analyze(vessel({ ...towardsUs, navigationalStatus: undefined }), { speedOverGround: 0 });
+    assert.deepStrictEqual([target.risk, target.role, target.reason], ['danger', 'give-way', 'unknown_vessel']);
+});
+
 test('a vessel no longer heard is not a target', () => {
     assert.deepStrictEqual(analyze(vessel(towardsUs, new Date(Date.now() - 3600e3).toISOString())), []);
 });
