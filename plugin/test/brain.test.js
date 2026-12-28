@@ -16,7 +16,8 @@ const setup = (t, config = {}) => {
     const brain = new Brain(app, config, {
         signalkProvider: {
             getVesselData: () => world.vessel, getNotifications: () => world.notifications,
-            getCourseData: () => world.course || null, writePath() {}, _getSelfPath: () => undefined
+            getCourseData: () => world.course || null, writePath() {}, _getSelfPath: () => undefined,
+            isAnswered: (path) => (world.answered || []).includes(path)
         },
         memoryManager: {
             getContext: () => ({}), addAlert: (a) => { world.alerts.push(a); return a; }, wasRecentlySent: () => false,
@@ -152,6 +153,22 @@ test('distress beacon: said at anchor too, repeated, again once located, cleared
     world.vessels = {};
     await brain.checkAIS();
     assert.deepStrictEqual(written.at(-1), ['notifications.ocearo-core.distress.972000001', null]);
+});
+
+test('distress beacon acknowledged on a display: no more reminders, but its position is still said', async (t) => {
+    const { brain, world, said } = setup(t);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const id = 'urn:mrn:imo:mmsi:972000001';
+    world.vessel = { navigation: { position: { latitude: 46, longitude: -2 } } };
+    world.vessels = { [id]: { navigation: {} } };
+    await brain.checkAIS();
+    world.answered = ['notifications.ocearo-core.distress.972000001'];
+    for (let i = 0; i < 3; i++) { now += 121_000; await brain.checkAIS(); }
+    assert.strictEqual(said.length, 1);
+    world.vessels[id].navigation.position = { value: { latitude: 46.5, longitude: -2 } };
+    await brain.checkAIS();
+    assert.strictEqual(said.length, 2);
 });
 
 for (const enabled of [true, false]) {

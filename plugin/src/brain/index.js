@@ -928,6 +928,8 @@ class OrchestratorBrain {
             const located = beacon.range !== null;
             const newlyLocated = known && located && !known.located;
             if (known && !newlyLocated && (known.said >= DISTRESS_REPEATS || now - known.at < DISTRESS_REPEAT_MS)) continue;
+            // Acknowledged on a display (Signal K Notifications API): no more reminders
+            if (known && !newlyLocated && this.signalkProvider.isAnswered(pathOf(beacon.mmsi))) continue;
 
             const written = this.cm.t(located ? 'ais.alert.distress_beacon' : 'ais.alert.distress_beacon_no_position',
                 { name: beacon.name, distance: beacon.range, bearing: beacon.bearing });

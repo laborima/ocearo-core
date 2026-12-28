@@ -7,6 +7,8 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - **A GPS or a sounder that goes silent is said**, under way: the collision or shallow water alerts are off until it comes back.
+- **The barometer trend is known right after a restart**, from the last three hours kept by a Signal K history plugin, when there is one.
+- **A distress beacon acknowledged on a display** is no longer repeated by the voice.
 
 ### Changed
 

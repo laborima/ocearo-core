@@ -37,6 +37,18 @@ const MIN_GUST_KTS = 15;
 const WORRYING_WIND_KTS = 15;
 const WORRYING_WAVES_M = 1;
 
+const PRESSURE_PATH = 'environment.outside.pressure';
+const PRESSURE_WINDOW_MS = 3 * 60 * 60 * 1000;
+const PRESSURE_STEP_S = 300;
+const HISTORY_TIMEOUT_MS = 5000;
+
+/** What the History API takes for a time, without its date library */
+const instantOf = (ms) => globalThis.Temporal?.Instant.fromEpochMilliseconds(ms) ?? {
+    epochMilliseconds: ms,
+    toString: () => new Date(ms).toISOString(),
+    toJSON: () => new Date(ms).toISOString()
+};
+
 class MeteoAnalyzer {
     /**
      * @param {object} app             SignalK app object
@@ -88,6 +100,7 @@ class MeteoAnalyzer {
                 }
             }
 
+            await this._recallPressure();
             this._recordPressure(weatherData.current.pressure);
 
             const assessment = this.assessConditions(weatherData, tideData, vesselData);
@@ -234,6 +247,45 @@ class MeteoAnalyzer {
     }
 
     // ────────── BAROMETRIC PRESSURE ──────────
+
+    /**
+     * After a start, read the last three hours of the barometer from the
+     * server's history, so that a falling glass is known at once. Needs a
+     * history plugin; without one, or on an older server, the trend builds up
+     * from the readings as they come. Asked again at the next analysis until a
+     * plugin answers: it may start after this one.
+     */
+    async _recallPressure() {
+        if (this._pressureRecalled || typeof this.app.getHistoryApi !== 'function') return;
+        // The history is the sensor's: its trend cannot go on with the forecast's
+        const live = this.app.getSelfPath?.(PRESSURE_PATH);
+        if (typeof (live?.value ?? live) !== 'number') return;
+
+        try {
+            const now = Date.now();
+            const read = async () => (await this.app.getHistoryApi()).getValues({
+                context: 'vessels.self',
+                from: instantOf(now - PRESSURE_WINDOW_MS),
+                to: instantOf(now),
+                resolution: PRESSURE_STEP_S,
+                pathSpecs: [{ path: PRESSURE_PATH, aggregate: 'average', parameter: [] }]
+            });
+            // A slow database must not hold up the weather
+            let timer;
+            const late = new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('no answer in time')), HISTORY_TIMEOUT_MS);
+            });
+            const answer = await Promise.race([read(), late]).finally(() => clearTimeout(timer));
+            this._pressureRecalled = true;
+            const first = this._pressureHistory[0]?.time ?? now;
+            const past = (answer?.data ?? [])
+                .map(([time, value]) => ({ time: Date.parse(time), value: value / 100 }))
+                .filter(p => Number.isFinite(p.time) && p.time < first && p.value > 800 && p.value < 1100);
+            this._pressureHistory = [...past, ...this._pressureHistory].slice(-this._maxPressureHistory);
+        } catch (error) {
+            this.app.debug(`No pressure history: ${error.message}`);
+        }
+    }
 
     /**
      * Record a pressure reading for trend analysis.

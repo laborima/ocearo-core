@@ -311,6 +311,17 @@ class SignalKDataProvider {
   }
 
   /**
+   * Whether the crew has acknowledged or silenced a notification on a display.
+   * Always false on a server older than the Notifications API.
+   * @param {string} path
+   * @returns {boolean}
+   */
+  isAnswered(path) {
+    const status = this._getSelfPath(path)?.status;
+    return !!(status?.acknowledged || status?.silenced);
+  }
+
+  /**
    * Return current active notifications tracked
    * @returns {Array<{path, state, message, timestamp, severity, method, status}>}
    */

@@ -120,6 +120,7 @@ None is bundled; without them the matching feature is simply quiet. Check that t
 | [`@signalk/set-system-time`](https://www.npmjs.com/package/@signalk/set-system-time) | System clock from GPS | A Raspberry Pi without a clock battery is wrong after every power cut: tides, day/night and the logbook follow it |
 | [`@signalk/signalk-autopilot`](https://www.npmjs.com/package/@signalk/signalk-autopilot) | Signal K v2 autopilot API | No autopilot remote |
 | [`@meri-imperiumi/signalk-logbook`](https://www.npmjs.com/package/@meri-imperiumi/signalk-logbook) | Shared logbook | The local logbook store is used instead |
+| [`@meri-imperiumi/signalk-history-sqlite`](https://www.npmjs.com/package/@meri-imperiumi/signalk-history-sqlite) | Past values | The barometer trend starts from zero after a restart |
 
 ---
 
