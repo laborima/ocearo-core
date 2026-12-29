@@ -58,7 +58,7 @@ sudo systemctl restart signalk
 signalk-server
 ```
 
-Then enable the plugin in **Admin UI → Server → Plugin Config → Océaro Core**.
+Then enable the plugin in **Admin UI → Server → Plugin Config → Ocearo Core**.
 
 ---
 

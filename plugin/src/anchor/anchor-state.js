@@ -16,6 +16,12 @@ const STATES = {
     RAISING: 'raising'
 };
 
+/**
+ * Largest alarm radius, metres (the same as in the settings). Beyond it the boat
+ * would be long gone before anything is said: 300 typed 3000 must not pass.
+ */
+const MAX_RADIUS_M = 500;
+
 /** @returns {boolean} true for a position with usable coordinates */
 const isPosition = (position) => Number.isFinite(position?.latitude) && Number.isFinite(position?.longitude);
 
@@ -26,7 +32,7 @@ class AnchorState {
      */
     constructor(app, defaultRadius = 30) {
         this.app = app;
-        this._defaultRadius = Number.isFinite(defaultRadius) && defaultRadius > 0 ? defaultRadius : 30;
+        this._defaultRadius = Number.isFinite(defaultRadius) && defaultRadius > 0 ? Math.min(defaultRadius, MAX_RADIUS_M) : 30;
         this._stateFilePath = path.join(app.getDataDirPath(), 'ocearo-anchor-state.json');
         this._state = {
             state: STATES.RAISED,
@@ -67,6 +73,7 @@ class AnchorState {
         if (!Object.values(STATES).includes(out.state)) delete out.state;
         if (!isPosition(out.position)) out.position = null;
         if (!(Number.isFinite(out.maxRadius) && out.maxRadius > 0)) delete out.maxRadius;
+        else out.maxRadius = Math.min(out.maxRadius, MAX_RADIUS_M);
         if (!isPosition(out.previous?.position)) out.previous = null;
         const deployed = out.state === STATES.DROPPED || out.state === STATES.DROPPING;
         if (!deployed && !out.radiusChosen) delete out.maxRadius;
@@ -261,6 +268,7 @@ class AnchorState {
     }
 }
 
+AnchorState.MAX_RADIUS_M = MAX_RADIUS_M;
 AnchorState.STATES = STATES;
 AnchorState.isPosition = isPosition;
 

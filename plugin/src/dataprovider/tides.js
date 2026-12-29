@@ -22,6 +22,8 @@ class TidesDataProvider {
             heightLow:  'environment.tide.heightLow',
             timeHigh:   'environment.tide.timeHigh',
             timeLow:    'environment.tide.timeLow',
+            // French tidal coefficient: published under either name, by plugin
+            coefficient: 'environment.tide.coefficient',
             coeffNow:   'environment.tide.coeffNow',
             coeffNext:  'environment.tide.coeffNext'
         };
@@ -108,7 +110,7 @@ class TidesDataProvider {
                 height: data.heightNow ?? null,
                 tendency: null,
                 rate: null,
-                coefficient: data.coeffNow ?? null,
+                coefficient: data.coefficient ?? data.coeffNow ?? null,
                 coefficientNext: data.coeffNext ?? null
             },
             next: { high: null, low: null },

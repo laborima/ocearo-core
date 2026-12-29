@@ -3,11 +3,14 @@ const assert = require('node:assert');
 const colregs = require('../src/analyses/colregs');
 const AISAnalyzer = require('../src/analyses/ais');
 
+/** Far enough not to be the last moment: only who gives way */
+const rightOfWay = (own, target, twd) => colregs.advise({ own, target, twd, cpaNm: 1, tcpaMin: 20 });
+
 // A target `range` metres away on true bearing `brg` (degrees)
 const at = (brg, range) => ({ x: range * Math.sin(brg * Math.PI / 180), y: range * Math.cos(brg * Math.PI / 180) });
 
 test('rule 18: a sailing yacht keeps clear of a vessel engaged in fishing', () => {
-    const r = colregs.rightOfWay(
+    const r = rightOfWay(
         { course: 0, speed: 6, category: 'sail' },
         { ...at(30, 800), course: 300, speed: 3, category: 'fishing' }, 90);
     assert.strictEqual(r.ownRole, 'give-way');
@@ -15,7 +18,7 @@ test('rule 18: a sailing yacht keeps clear of a vessel engaged in fishing', () =
 });
 
 test('rule 18: a power-driven vessel keeps clear of us under sail', () => {
-    const r = colregs.rightOfWay(
+    const r = rightOfWay(
         { course: 0, speed: 6, category: 'sail' },
         { ...at(60, 900), course: 270, speed: 12, category: 'power' }, 90);
     assert.strictEqual(r.ownRole, 'stand-on');
@@ -24,12 +27,12 @@ test('rule 18: a power-driven vessel keeps clear of us under sail', () => {
 
 test('rule 12: port tack keeps clear of starboard tack, windward keeps clear on the same tack', () => {
     // Wind from the north. Heading 45 (wind on port bow) = port tack
-    const portTack = colregs.rightOfWay(
+    const portTack = rightOfWay(
         { course: 45, speed: 6, category: 'sail' },
         { ...at(90, 600), course: 315, speed: 6, category: 'sail' }, 0);
     assert.deepStrictEqual([portTack.ownRole, portTack.rule], ['give-way', '12a-i']);
     // Both on starboard tack (heading 315), target abeam to windward, same speed
-    const leeward = colregs.rightOfWay(
+    const leeward = rightOfWay(
         { course: 315, speed: 6, category: 'sail' },
         { ...at(45, 300), course: 315, speed: 6, category: 'sail' }, 0);
     assert.deepStrictEqual([leeward.ownRole, leeward.rule], ['stand-on', '12a-ii']);
@@ -51,7 +54,7 @@ test('rule 14 head-on and rule 15 crossing between power-driven vessels', () => 
 });
 
 test('rule 13: a faster vessel coming up from astern must keep clear', () => {
-    const r = colregs.rightOfWay(
+    const r = rightOfWay(
         { course: 0, speed: 5, category: 'sail' },
         { ...at(180, 500), course: 0, speed: 12, category: 'power' }, 90);
     assert.deepStrictEqual([r.ownRole, r.rule], ['stand-on', '13']);
@@ -132,7 +135,7 @@ test('AIS analysis: a fishing vessel ahead, spoken with the rule and the action'
 test('categories: a vessel at anchor, moored or aground is never asked to keep clear', () => {
     for (const navState of ['anchored', 'moored', 'aground', 'restricted manouverability']) {
         const category = colregs.targetCategory({ navState, shipType: 37 });
-        const r = colregs.rightOfWay(
+        const r = rightOfWay(
             { course: 0, speed: 6, category: 'sail' }, { ...at(-10, 500), course: 90, speed: 0, category }, 90);
         assert.strictEqual(r.ownRole, 'give-way', navState);
     }
@@ -207,4 +210,18 @@ test('rule 12: without the wind, no sailing vessel is told to stand on', () => {
     assert.deepStrictEqual([crossing(300).ownRole, crossing(300).rule], ['give-way', '12a-i']);
     const unknown = crossing(null);
     assert.deepStrictEqual([unknown.ownRole, unknown.rule, unknown.action], ['give-way', '12', 'unknown_caution']);
+});
+
+test('the collision calculation is the same file as in ocearo-ui', (t) => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const pairs = [
+        ['../src/analyses/collision.cjs', 'collision.cjs'],
+        ['fixtures/colregs-cases.json', 'colregs-cases.json'],
+    ];
+    const display = path.join(__dirname, '../../../ocearo-ui/app/components/utils');
+    if (!fs.existsSync(display)) return t.skip('ocearo-ui is not checked out next to this project');
+    for (const [ours, theirs] of pairs) {
+        assert.strictEqual(fs.readFileSync(path.join(__dirname, ours), 'utf8'), fs.readFileSync(path.join(display, theirs), 'utf8'), theirs);
+    }
 });

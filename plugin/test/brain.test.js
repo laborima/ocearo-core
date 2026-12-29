@@ -1,44 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
-const Brain = require('../src/brain');
-const ConfigManager = require('../src/config');
-
-/** A brain under way, whose voice and logbook only record */
-const setup = (t, config = {}) => {
-    const said = [];
-    const logged = [];
-    const world = { vessel: {}, notifications: [], alerts: [], position: null };
-    const app = {
-        debug() {}, error() {}, getDataDirPath: () => '/nonexistent',
-        setPluginError: (m) => { world.pluginError = m; }, setPluginStatus: (m) => { world.pluginError = null; world.status = m; },
-        getSelfPath: (p) => (p === 'navigation.position' ? world.position : undefined),
-        getPath: () => world.vessels || {}, selfId: 'me', handleMessage() {}, subscriptionmanager: { subscribe() {} }
-    };
-    const brain = new Brain(app, config, {
-        signalkProvider: {
-            getVesselData: () => world.vessel, getNotifications: () => world.notifications,
-            getCourseData: () => world.course || null, writePath() {}, _getSelfPath: () => undefined,
-            isAnswered: (path) => (world.answered || []).includes(path)
-        },
-        memoryManager: {
-            getContext: () => ({}), addAlert: (a) => { world.alerts.push(a); return a; }, wasRecentlySent: () => false,
-            addNavigationEntry() {}
-        },
-        llm: { isConnected: () => true, processAlert: () => new Promise(() => {}), generateDualOutput: async () => { world.llm = (world.llm || 0) + 1; return { speech: 'cause', text: 'cause' }; } },
-        voice: {
-            speak: (text, o = {}) => { said.push([text, o.priority]); },
-            announce: (text, priority) => { said.push([text, priority]); },
-            canBeHeard: () => world.silent !== true
-        },
-        configManager: new ConfigManager(app, { language: 'en' }),
-        logbookManager: { logAnalysis: async (type, data) => { logged.push([type, data]); } }
-    });
-    t.after(() => Object.values(brain.timers).forEach(timer => clearInterval(timer)));
-    brain.state.started = true;
-    brain.state.mode = 'sailing';
-    brain.modeManager.setMode('sailing', 'user');
-    return { brain, world, said, logged };
-};
+const { getBatteryStatus, getTankLevels } = require('../src/brain/reports');
+const { setup } = require('./fixtures/boat');
 
 test('an alarm is said at once with its priority, even behind an alert the AI is rewording', async (t) => {
     const { brain, world, said } = setup(t);
@@ -46,7 +9,7 @@ test('an alarm is said at once with its priority, even behind an alert the AI is
         { path: 'notifications.weather.fog', state: 'alert', message: 'Fog' },
         { path: 'notifications.navigation.anchor.drag', state: 'emergency', message: 'Anchor dragging' }
     ];
-    brain.checkAlerts();
+    brain.safety.checkAlerts();
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepStrictEqual(said, [['Alert: Anchor dragging', 'critical']]);
 });
@@ -58,7 +21,7 @@ test('collision danger: everything said is text', async (t) => {
     world.vessels = { other: { name: 'OTHER', navigation: {
         position: { value: { latitude: 46.01, longitude: -2 } }, speedOverGround: heading(3), courseOverGroundTrue: heading(Math.PI)
     } } };
-    await brain.checkAIS();
+    await brain.safety.checkAIS();
     assert.strictEqual(said.length, 1);
     assert.strictEqual(typeof said[0][0], 'string');
     assert.strictEqual(said[0][1], 'critical');
@@ -68,7 +31,7 @@ test('depth: said when it gets worse, in the crew\'s language, without flapping'
     const { brain, world, said } = setup(t, { alerts: { depthWarn: 4, depthAlarm: 2 } });
     for (const depth of [5, 3.9, 4.1, 3.9, 1.9, 2.1, 1.9, 3, 5]) {
         world.vessel = { environment: { depth: { belowKeel: depth } } };
-        await brain.checkDepthSafety();
+        await brain.safety.checkDepthSafety();
     }
     assert.deepStrictEqual(said.map(s => s[1]), ['high', 'critical']);
     assert.match(said[0][0], /Shallow water, 3\.9/);
@@ -80,18 +43,18 @@ test('weather: said first, then only when it gets worse and not more than every 
     const weather = (force) => ({ assessment: { beaufort: { force }, alerts: [] } });
     const t0 = Date.now();
     const minutes = (m) => t0 + m * 60_000;
-    assert.ok(brain.shouldAnnounceWeather(weather(3), t0));
-    assert.ok(!brain.shouldAnnounceWeather(weather(3), minutes(40)));
-    assert.ok(brain.shouldAnnounceWeather(weather(5), minutes(45)));
-    assert.ok(!brain.shouldAnnounceWeather(weather(6), minutes(50)), 'too soon');
-    assert.ok(brain.shouldAnnounceWeather(weather(6), minutes(80)), 'but not forgotten');
-    assert.ok(!brain.shouldAnnounceWeather(weather(4), minutes(120)));
+    assert.ok(brain.weatherNews.isWorthSaying(weather(3), t0));
+    assert.ok(!brain.weatherNews.isWorthSaying(weather(3), minutes(40)));
+    assert.ok(brain.weatherNews.isWorthSaying(weather(5), minutes(45)));
+    assert.ok(!brain.weatherNews.isWorthSaying(weather(6), minutes(50)), 'too soon');
+    assert.ok(brain.weatherNews.isWorthSaying(weather(6), minutes(80)), 'but not forgotten');
+    assert.ok(!brain.weatherNews.isWorthSaying(weather(4), minutes(120)));
 });
 
 test('a lasting battery problem is reported and explained once', async (t) => {
     const { brain, world, said, logged } = setup(t);
     world.vessel = { electrical: { batteries: { house: { voltage: 11.5, current: null } } } };
-    for (let i = 0; i < 5; i++) await brain.checkFailures();
+    for (let i = 0; i < 5; i++) await brain.safety.checkFailures();
     assert.deepStrictEqual([world.alerts.length, logged.length, world.llm, said.length], [1, 1, 1, 2]);
 });
 
@@ -117,15 +80,14 @@ test('logbook statistics do not depend on the order of the entries', (t) => {
     const { brain } = setup(t);
     const entry = (hour, log, hours) => ({ datetime: `2026-07-04T${hour}:00:00Z`, log, engine: { hours } });
     const newestFirst = [entry('18', 1050, 12), entry('12', 1030, 11), entry('08', 1010, 10)];
-    const stats = brain.calculateLogbookStatistics(newestFirst);
+    const stats = brain.logbook.statistics(newestFirst);
     assert.deepStrictEqual([stats.totalDistance, stats.engineHours], [40, 2]);
     assert.ok(stats.entryFrequency > 0);
 });
 
-test('unknown battery values are not a critical battery', (t) => {
-    const { brain } = setup(t);
-    assert.strictEqual(brain.getBatteryStatus(null, null), 'unknown');
-    assert.strictEqual(brain.getBatteryStatus(12.7, null), 'good');
+test('unknown battery values are not a critical battery', () => {
+    assert.strictEqual(getBatteryStatus(null, null), 'unknown');
+    assert.strictEqual(getBatteryStatus(12.7, null), 'good');
 });
 
 test('distress beacon: said at anchor too, repeated, again once located, cleared when gone', async (t) => {
@@ -140,20 +102,20 @@ test('distress beacon: said at anchor too, repeated, again once located, cleared
     world.vessel = { navigation: { position: { latitude: 46, longitude: -2 } } };
     world.vessels = { [id]: { navigation: {} }, 'urn:mrn:imo:mmsi:974000001': { navigation: { state: { value: 'default' } } } };
 
-    await brain.checkAIS();
-    await brain.checkAIS();
+    await brain.safety.checkAIS();
+    await brain.safety.checkAIS();
     assert.strictEqual(said.length, 1);
     assert.match(said[0][0], /position unknown/);
     assert.strictEqual(said[0][1], 'critical');
     world.vessels[id].navigation.position = { value: { latitude: 46.5, longitude: -2 } };
-    await brain.checkAIS();
+    await brain.safety.checkAIS();
     assert.match(said[1][0], /at 30 point 02 miles/);
-    for (let i = 0; i < 4; i++) { now += 121_000; await brain.checkAIS(); }
+    for (let i = 0; i < 4; i++) { now += 121_000; await brain.safety.checkAIS(); }
     assert.strictEqual(said.length, 3);
     assert.strictEqual(logged.length, 1);
 
     world.vessels = {};
-    await brain.checkAIS();
+    await brain.safety.checkAIS();
     assert.deepStrictEqual(written.at(-1), ['notifications.ocearo-core.distress.972000001', null]);
 });
 
@@ -164,12 +126,12 @@ test('distress beacon acknowledged on a display: no more reminders, but its posi
     const id = 'urn:mrn:imo:mmsi:972000001';
     world.vessel = { navigation: { position: { latitude: 46, longitude: -2 } } };
     world.vessels = { [id]: { navigation: {} } };
-    await brain.checkAIS();
+    await brain.safety.checkAIS();
     world.answered = ['notifications.ocearo-core.distress.972000001'];
-    for (let i = 0; i < 3; i++) { now += 121_000; await brain.checkAIS(); }
+    for (let i = 0; i < 3; i++) { now += 121_000; await brain.safety.checkAIS(); }
     assert.strictEqual(said.length, 1);
     world.vessels[id].navigation.position = { value: { latitude: 46.5, longitude: -2 } };
-    await brain.checkAIS();
+    await brain.safety.checkAIS();
     assert.strictEqual(said.length, 2);
 });
 
@@ -227,7 +189,7 @@ test('a sounder or GPS gone silent is said once per loss under way, never alongs
         navigation: { position: { latitude: 46, longitude: -2 }, speedOverGround: 3, courseOverGroundTrue: 0 },
         environment: { depth: { belowKeel: 12 } }
     };
-    const checks = async () => { await brain.checkAIS(); await brain.checkDepthSafety(); };
+    const checks = async () => { await brain.safety.checkAIS(); await brain.safety.checkDepthSafety(); };
     const expected = [brain.cm.t('ais.blind'), brain.cm.t('depth.lost')];
 
     await watchFor(clock, 5, checks);
@@ -257,8 +219,8 @@ test('a sounder or GPS gone silent is said once per loss under way, never alongs
 
 test('no position ever received: no loss to report', async (t) => {
     const { brain, said } = setup(t);
-    await brain.checkAIS();
-    await brain.checkDepthSafety();
+    await brain.safety.checkAIS();
+    await brain.safety.checkDepthSafety();
     assert.deepStrictEqual(said, []);
 });
 
@@ -267,7 +229,7 @@ test('the depth notification ends with the plugin', async (t) => {
     const written = [];
     brain.signalkProvider.writePath = (path, value) => written.push(value?.state ?? null);
     world.vessel = { environment: { depth: { belowKeel: 1 } } };
-    await brain.checkDepthSafety();
+    await brain.safety.checkDepthSafety();
     await brain.stop();
     assert.deepStrictEqual(written, ['alarm', null]);
 });
@@ -279,7 +241,7 @@ test('at anchor: the depth alarm ends when the water is back, and is given at th
     brain.state.mode = 'anchored';
     const depth = async (belowKeel) => {
         world.vessel = { environment: { depth: { belowKeel } } };
-        await brain.checkDepthSafety();
+        await brain.safety.checkDepthSafety();
         return [shown, said.length];
     };
     assert.deepStrictEqual(await depth(2.4), ['alarm', 1]);
@@ -288,7 +250,7 @@ test('at anchor: the depth alarm ends when the water is back, and is given at th
     assert.deepStrictEqual(await depth(2.4), ['alarm', 2]);
 
     // Restarted at low water: shown again, not said again
-    brain._clearDepthNotification();
+    brain.safety.clearDepthNotification();
     assert.deepStrictEqual(await depth(2.4), ['alarm', 2]);
 });
 
@@ -299,14 +261,14 @@ test('at anchor: a warning about a low water to come stays until it is past', as
     brain.state.mode = 'anchored';
     const later = (h) => new Date(Date.now() + h * 3600e3);
     let tide = { current: { height: 5 }, next: { low: { height: 1, time: later(3) }, high: { time: later(9) } } };
-    brain.tidesProvider = { getTideData: async () => tide };
+    brain.safety.tidesProvider = { getTideData: async () => tide };
     world.vessel = { environment: { depth: { belowKeel: 6 } } };
-    await brain.checkDepthSafety();
+    await brain.safety.checkDepthSafety();
     assert.strictEqual(shown, 'warn');
-    await brain.checkDepthSafety();
+    await brain.safety.checkDepthSafety();
     assert.strictEqual(shown, 'warn');
     tide = { current: { height: 5 }, next: { low: { height: 1, time: later(9) }, high: { time: later(3) } } };
-    await brain.checkDepthSafety();
+    await brain.safety.checkDepthSafety();
     assert.strictEqual(shown, null);
 });
 
@@ -318,7 +280,7 @@ test('do not disturb "safety": a dangerous heel is said, the trim advice is not'
     await brain.analyzeSailing();
     assert.deepStrictEqual(said.map(s => s[1]), ['critical']);
     said.length = 0;
-    brain._spokenLog.clear();
+    brain.spoken.clear();
     brain.state.dnd = 'all';
     await brain.analyzeSailing();
     assert.deepStrictEqual(said, []);
@@ -328,7 +290,7 @@ test('an empty waste tank is good news, a full one is not', async (t) => {
     const { brain } = setup(t);
     const levels = { 'tanks.fuel': 0.05, 'tanks.blackWater': 0.05, 'tanks.wasteWater': 0.95 };
     brain.signalkProvider._getSelfBranch = (path) => (path in levels ? { 0: { currentLevel: levels[path] } } : undefined);
-    const tanks = await brain.getTankLevels();
+    const tanks = getTankLevels(brain.signalkProvider);
     assert.deepStrictEqual([tanks.fuel_0.status, tanks.blackWater_0.status, tanks.wasteWater_0.status], ['low', 'good', 'low']);
 });
 
@@ -336,17 +298,17 @@ test('a safety check that keeps failing is said once, shown, and forgotten when 
     const { brain, world, said } = setup(t);
     const read = brain.signalkProvider.getVesselData;
     brain.signalkProvider.getVesselData = () => { throw new Error('odd data'); };
-    await brain.checkAIS();
-    await brain.checkAIS();
+    await brain.safety.checkAIS();
+    await brain.safety.checkAIS();
     assert.deepStrictEqual(said, []);
-    for (let i = 0; i < 4; i++) await brain.checkAIS();
+    for (let i = 0; i < 4; i++) await brain.safety.checkAIS();
     assert.deepStrictEqual(said, [['Warning: the collision watch no longer works. Watch the traffic.', 'critical']]);
     assert.match(world.pluginError, /"ais".*odd data/);
     assert.strictEqual(brain.watches().ais.ok, false);
     assert.deepStrictEqual(brain.speaks(), { alarms: true, collisions: false });
 
     brain.signalkProvider.getVesselData = read;
-    await brain.checkAIS();
+    await brain.safety.checkAIS();
     assert.strictEqual(world.pluginError, null);
     assert.strictEqual(brain.watches().ais.ok, true);
     assert.deepStrictEqual(brain.speaks(), { alarms: true, collisions: true });
@@ -363,8 +325,8 @@ test('an alarm that cannot be analysed is said as it came, once, and does not hi
         { path: 'notifications.bilge', state: 'alarm', message: 'Water in the bilge' },
         { path: 'notifications.navigation.anchor.drag', state: 'emergency', message: 'Anchor dragging' }
     ];
-    await brain.checkAlerts();
-    await brain.checkAlerts();
+    await brain.safety.checkAlerts();
+    await brain.safety.checkAlerts();
     assert.deepStrictEqual(said.map(([text]) => text).sort(), ['Alert: Anchor dragging', 'Water in the bilge']);
 });
 
@@ -382,11 +344,11 @@ test('a new failure is said while the AI still explains the last one', async (t)
     brain.llm.generateDualOutput = () => new Promise(() => {});
     brain.failurePredictor.explain = () => new Promise(() => {});
     world.vessel = { electrical: { batteries: { house: { voltage: 11 } } } };
-    await brain.checkFailures();
+    await brain.safety.checkFailures();
     const before = said.length;
     assert.ok(before > 0);
     world.vessel = { ...world.vessel, propulsion: { main: { revolutions: 30, oilPressure: 20000 } } };
-    await brain.checkFailures();
+    await brain.safety.checkFailures();
     assert.ok(said.length > before);
 });
 

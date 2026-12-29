@@ -17,9 +17,15 @@ One Node.js plugin in the Signal K server, without runtime dependency. The facts
 
 `index.js` builds the components, registers the HTTP routes and starts them one after the other. Read routes are declared `readonly` and the others `readwrite` to the server, which checks the accounts. Stopping waits for a start in progress, then stops each component on its own: one that fails does not keep the others running.
 
+## The safety watch
+
+`safety/index.js` checks the depth, the collisions, the distress beacons, the alarms and the failures, each on its own timer. It starts first and waits for nothing else: neither the AI model, nor the logbook, nor the weather. A check that fails three times in a row is said, and shown in `/health`.
+
+`analyses/collision.cjs` works out the closest point of approach and who gives way. The same file is in ocearo-ui (`app/components/utils/collision.cjs`), so that the voice and the screen agree. Change both together: the tests compare them when the two projects are side by side.
+
 ## The brain
 
-`brain/index.js` runs each analysis on its own timer, never two of the same kind at once. `brain/mode-manager.js` follows the mode: moored, anchored, sailing, motoring, racing. In automatic mode the plugin starts moored and gets under way by itself once the boat moves.
+`brain/index.js` runs each analysis on its own timer, never two of the same kind at once. `brain/mode-manager.js` follows the mode: moored, anchored, sailing, motoring, racing. In automatic mode the plugin starts moored and gets under way by itself once the boat moves. Its neighbours hold what an analysis says: `requests.js` (asked for by the crew), `situation.js`, `startup.js`, `reports.js`, `logbook-review.js`, `weather-news.js`.
 
 ## Alerts
 

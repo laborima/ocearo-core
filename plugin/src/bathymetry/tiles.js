@@ -2,7 +2,7 @@
  * src/bathymetry/tiles.js
  *
  * Web Mercator elevation tiles in the Terrarium encoding used by the
- * Océaro 3D view (and by Mapzen / AWS open terrain tiles):
+ * Ocearo 3D view (and by Mapzen / AWS open terrain tiles):
  *   h = R·256 + G + B/256 − 32768   (metres)
  * The alpha channel says which pixels the SHOM models cover (255) and which
  * they do not (0), so the client can fall back to a global source there.

@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.3] - 2026-12-29
+
+### Changed
+
+- **The safety watch runs on its own**: depth, collisions, distress beacons, alarms and failures no longer wait for the logbook, the weather or the AI model.
+- **One collision calculation for the voice and the display**: they give the same closest point and the same right of way.
+- **New name in the App Store**: "Ocearo Core – voice & collision watch".
+
+### Fixed
+
+- **A logbook that did not answer** kept the alarms from starting, or stopped the collision watch without a word.
+- **A logbook or memory folder that cannot be used** (full disk, rights) kept the whole plugin, alarms included, from starting.
+- **A vessel that sends her heading but no course** is now watched for collision.
+- **Tidal coefficient** of signalk-tides with tide tables is read.
+- **Tank names** are said in the language of the boat.
+- **Anchor alarm radius limited to 500 m**: a mistyped radius left the drag alarm silent.
+
 ## [1.4.2] - 2026-12-28
 
 ### Added

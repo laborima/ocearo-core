@@ -207,11 +207,11 @@ class AnchorPlugin {
             }
 
             const radius = parseFloat(value);
-            if (!Number.isFinite(radius) || radius <= 0) {
+            if (!Number.isFinite(radius) || radius <= 0 || radius > AnchorState.MAX_RADIUS_M) {
                 return res.status(400).json({
                     state: 'FAILED',
                     statusCode: 400,
-                    message: 'Radius must be a positive number (metres)'
+                    message: `Radius must be between 1 and ${AnchorState.MAX_RADIUS_M} metres`
                 });
             }
 
