@@ -1,6 +1,6 @@
 # Configuration
 
-Every setting of the plugin, as in [`plugin/schema.json`](../plugin/schema.json). Change them in **Admin UI → Server → Plugin Config → Océaro Core**; the server keeps them in `~/.signalk/plugin-config-data/ocearo-core.json`. The settings that matter most are introduced in the [README](../README.md#configuration).
+Every setting of the plugin, as in [`plugin/schema.json`](../plugin/schema.json). Change them in **Admin UI → Server → Plugin Config → Ocearo Core**; the server keeps them in `~/.signalk/plugin-config-data/ocearo-core.json`. The settings that matter most are introduced in the [README](../README.md#configuration).
 
 ## General
 
@@ -89,7 +89,7 @@ Every setting of the plugin, as in [`plugin/schema.json`](../plugin/schema.json)
 
 | Setting | Default | |
 |---|---|---|
-| `anchor.defaultRadius` | `30` | Anchor alarm radius in metres. |
+| `anchor.defaultRadius` | `30` | Anchor alarm radius in metres, 500 at most. |
 | `anchor.watchRadiusPercent` | `80` | Percentage of alarm radius triggering an early warning. |
 | `anchor.positionUpdateInterval` | `2000` | Position check frequency in milliseconds. |
 

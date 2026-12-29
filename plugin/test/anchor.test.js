@@ -185,3 +185,17 @@ test('REST: an endless radius is refused, the drag alarm would never sound', (t)
     assert.strictEqual(call(plugin, 'post', '/navigation/anchor/radius', { value: 'Infinity' }).status, 400);
     assert.strictEqual(plugin.anchorState.maxRadius, before);
 });
+
+test('a radius too large to warn in time is refused, and brought down when it was saved', (t) => {
+    const { plugin } = setup(t);
+    const refused = call(plugin, 'post', '/navigation/anchor/radius', { value: 3000 });
+    assert.strictEqual(refused.status, 400);
+    assert.match(refused.body.message, /500/);
+    assert.strictEqual(plugin.anchorState.maxRadius, 30);
+    assert.strictEqual(call(plugin, 'post', '/navigation/anchor/radius', { value: 500 }).status, 200);
+
+    const saved = setup(t, { saved: JSON.stringify({ state: 'raised', maxRadius: 3000, radiusChosen: true }) });
+    saved.plugin.start();
+    assert.strictEqual(saved.plugin.anchorState.maxRadius, 500);
+    assert.strictEqual(setup(t, { options: { defaultRadius: 3000 } }).plugin.anchorState.maxRadius, 500);
+});
