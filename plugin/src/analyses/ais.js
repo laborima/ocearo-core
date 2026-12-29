@@ -8,18 +8,23 @@
  * - Right of way under COLREG / RIPAM (rules 12-19, see colregs.js): our
  *   role, the rule and the action to take
  *
+ * The geometry and the rules come from collision.cjs, the same file as in the
+ * ocearo-ui display.
+ *
  * Thresholds follow IRPCS (International Regulations for Preventing
  * Collisions at Sea) best-practice guidance for coastal sailing.
  */
 
 const colregs = require('./colregs');
+const { closestApproach, courseOf, passesWithin } = require('./collision.cjs');
 const { textUtils } = require('../common');
 
 /** Metres per nautical mile */
 const NM = 1852;
 
-/** Slower than this (knots) a course means nothing: the vessel is where it is */
-const STOPPED_KTS = 0.3;
+/** Metres per second in a knot */
+const MS_PER_KN = NM / 3600;
+const RAD = Math.PI / 180;
 
 /**
  * A target not heard for this long is no longer where it was: gone out of
@@ -28,12 +33,9 @@ const STOPPED_KTS = 0.3;
  */
 const TARGET_MAX_AGE_MS = 7 * 60_000;
 
-/** Speed and course for the collision geometry, or null when they are not known */
-const motionOf = (sog, cog) => {
-    if (!Number.isFinite(sog)) return null;
-    if (Number.isFinite(cog)) return { sog, cog };
-    return sog < STOPPED_KTS ? { sog: 0, cog: 0 } : null;
-};
+/** Knots and degrees to what collision.cjs takes; what is unknown stays unknown */
+const inMs = (knots) => (Number.isFinite(knots) ? knots * MS_PER_KN : null);
+const inRad = (degrees) => (Number.isFinite(degrees) ? degrees * RAD : null);
 
 /** How urgent each action is: a more urgent one is announced at once */
 const ACTION_URGENCY = {
@@ -97,12 +99,7 @@ class AISAnalyzer {
 
         const targets = this._readAISTargets();
         const results = [];
-        const ownMotion = motionOf(ownSog, ownCog);
-        const own = ownMotion && {
-            course: ownMotion.cog,
-            speed: ownMotion.sog,
-            category: colregs.ownCategory(this._ownStatus()),
-        };
+        const own = { course: ownCog, speed: ownSog, category: colregs.ownCategory(this._ownStatus()) };
         // Many boats publish only the wind angle: the provider derives the direction
         const twd = this._selfNumber('environment.wind.directionTrue', 180 / Math.PI)
             ?? ownVessel?.wind?.direction ?? null;
@@ -119,10 +116,17 @@ class AISAnalyzer {
             const bearing = this._bearing(ownPos, tgtPos);
             const relativeBearing = ownCog === null ? null : this._normalizeAngle(bearing - ownCog);
 
+            // Where she is, east and north of us, in metres
+            const x = (tgtPos.longitude - ownPos.longitude) * 60 * NM * Math.cos(ownPos.latitude * RAD);
+            const y = (tgtPos.latitude - ownPos.latitude) * 60 * NM;
             // A missing speed or course is not a zero: no closest point can be
             // told, and none is made up. The target stays listed with its range.
-            const targetMotion = motionOf(target.sog, target.cog);
-            if (!ownMotion || !targetMotion) {
+            const approach = closestApproach({
+                rx: x, ry: y,
+                ownSog: inMs(ownSog), ownCog: inRad(ownCog),
+                targetSog: inMs(target.sog), targetCog: inRad(target.cog)
+            });
+            if (!approach) {
                 results.push({
                     mmsi: target.mmsi,
                     name: target.name || `MMSI ${target.mmsi}`,
@@ -147,28 +151,17 @@ class AISAnalyzer {
                 continue;
             }
 
-            const cpaResult = this._calculateCPA(
-                ownPos, ownMotion.sog, ownMotion.cog,
-                tgtPos, targetMotion.sog, targetMotion.cog
-            );
-
-            const risk = this._classifyRisk(cpaResult.cpa, cpaResult.tcpa);
-            const north = (tgtPos.latitude - ownPos.latitude) * 60 * NM;
-            const east = (tgtPos.longitude - ownPos.longitude) * 60 * NM * Math.cos(ownPos.latitude * Math.PI / 180);
+            const cpa = approach.cpa / NM;
+            const tcpa = Math.max(0, approach.tcpa) / 60;
+            const risk = this._classifyRisk(approach);
             const distress = colregs.isDistressBeacon(target);
             const category = colregs.targetCategory(target);
-            // Stopped, a vessel sends no course. No side can be told from a made-up
-            // one: both face each other, and nobody counts on the other to keep clear
-            const bothCourses = ownCog !== null && Number.isFinite(target.cog);
             const advice = distress ? NO_ADVICE : colregs.advise({
-                own: ownCog === null ? { ...own, course: bearing } : own,
-                target: {
-                    x: east, y: north, course: Number.isFinite(target.cog) ? targetMotion.cog : (bearing + 180) % 360, speed: targetMotion.sog,
-                    category: bothCourses || category === 'restricted' ? category : 'unknown',
-                },
+                own,
+                target: { x, y, course: target.cog, speed: target.sog, category },
                 twd,
-                cpaNm: cpaResult.cpa,
-                tcpaMin: cpaResult.tcpa,
+                cpaNm: cpa,
+                tcpaMin: tcpa,
                 visibilityNm,
                 dangerCpaNm: this.dangerCPA,
             });
@@ -181,10 +174,9 @@ class AISAnalyzer {
                 range: Math.round(range * 100) / 100,
                 bearing: Math.round(bearing),
                 relativeBearing: relativeBearing === null ? null : Math.round(relativeBearing),
-                cpa: Math.round(cpaResult.cpa * 100) / 100,
-                tcpa: Math.round(cpaResult.tcpa * 10) / 10,
+                cpa: Math.round(cpa * 100) / 100,
+                tcpa: Math.round(tcpa * 10) / 10,
                 risk,
-                // Situation key, kept for older consumers (LLM prompt, logbook)
                 colregs: advice.situation,
                 role: advice.ownRole,
                 rule: advice.rule,
@@ -330,59 +322,19 @@ class AISAnalyzer {
         return this.cm.t(target.risk === 'danger' ? 'ais.alert.danger_vessel' : 'ais.alert.caution_vessel', params);
     }
 
-    // ────────── CPA / TCPA CALCULATION ──────────
-
-    /**
-     * Calculate CPA and TCPA between own vessel and target.
-     * Uses linear motion model (adequate for short-range collision avoidance).
-     * @returns {{cpa: number, tcpa: number}} CPA in NM, TCPA in minutes
-     */
-    _calculateCPA(ownPos, ownSog, ownCog, tgtPos, tgtSog, tgtCog) {
-        const ownVx = ownSog * Math.sin(ownCog * Math.PI / 180);
-        const ownVy = ownSog * Math.cos(ownCog * Math.PI / 180);
-        const tgtVx = tgtSog * Math.sin(tgtCog * Math.PI / 180);
-        const tgtVy = tgtSog * Math.cos(tgtCog * Math.PI / 180);
-
-        const dvx = tgtVx - ownVx;
-        const dvy = tgtVy - ownVy;
-
-        const dLat = (tgtPos.latitude - ownPos.latitude) * 60;
-        const dLon = (tgtPos.longitude - ownPos.longitude) * 60 *
-            Math.cos(ownPos.latitude * Math.PI / 180);
-
-        const vSquared = dvx * dvx + dvy * dvy;
-        if (vSquared < 0.0001) {
-            const dist = Math.sqrt(dLon * dLon + dLat * dLat);
-            return { cpa: dist, tcpa: 0 };
-        }
-
-        const tcpaHours = -(dLon * dvx + dLat * dvy) / vSquared;
-        if (tcpaHours < 0) {
-            const dist = Math.sqrt(dLon * dLon + dLat * dLat);
-            return { cpa: dist, tcpa: 0 };
-        }
-
-        const cpaLon = dLon + dvx * tcpaHours;
-        const cpaLat = dLat + dvy * tcpaHours;
-        const cpa = Math.sqrt(cpaLon * cpaLon + cpaLat * cpaLat);
-
-        return { cpa, tcpa: tcpaHours * 60 };
-    }
-
     // ────────── RISK CLASSIFICATION ──────────
 
     /**
-     * Classify risk level based on CPA and TCPA.
+     * Classify an approach (see closestApproach) against the thresholds.
      * @returns {'danger'|'caution'|'watch'|'safe'}
      */
-    _classifyRisk(cpa, tcpa) {
+    _classifyRisk(approach) {
+        const within = (cpaNm, minutes) => passesWithin(approach, { cpa: cpaNm * NM, tcpa: Math.min(minutes, this.maxTCPA) * 60 });
         // Not closing, but close: side by side at the same speed
-        if (tcpa <= 0) return cpa < this.dangerCPA ? 'watch' : 'safe';
-        if (tcpa > this.maxTCPA) return 'safe';
-        if (cpa < this.dangerCPA && tcpa < 15) return 'danger';
-        if (cpa < this.cautionCPA && tcpa < 20) return 'caution';
-        if (cpa < this.watchCPA) return 'watch';
-        return 'safe';
+        if (approach.tcpa <= 0) return approach.cpa < this.dangerCPA * NM ? 'watch' : 'safe';
+        if (within(this.dangerCPA, 15)) return 'danger';
+        if (within(this.cautionCPA, 20)) return 'caution';
+        return within(this.watchCPA, this.maxTCPA) ? 'watch' : 'safe';
     }
 
     // ────────── OWN STATUS ──────────
@@ -557,18 +509,18 @@ class AISAnalyzer {
     }
 
     /**
-     * Course over ground in degrees true, or null: some instruments only give
-     * the magnetic course.
+     * Course in degrees true, or null (see courseOf).
      * @param {function(string): *} read  value of a Signal K path
      */
     _trueCourse(read) {
-        const cogTrue = read('navigation.courseOverGroundTrue');
-        if (typeof cogTrue === 'number') return cogTrue * (180 / Math.PI);
-        const cogMagnetic = read('navigation.courseOverGroundMagnetic');
-        if (typeof cogMagnetic !== 'number') return null;
-        const variation = read('navigation.magneticVariation') ?? this._selfValue('navigation.magneticVariation');
-        const degrees = (cogMagnetic + (typeof variation === 'number' ? variation : 0)) * (180 / Math.PI);
-        return (degrees % 360 + 360) % 360;
+        const course = courseOf({
+            sog: read('navigation.speedOverGround'),
+            cogTrue: read('navigation.courseOverGroundTrue'),
+            cogMagnetic: read('navigation.courseOverGroundMagnetic'),
+            variation: read('navigation.magneticVariation') ?? this._selfValue('navigation.magneticVariation'),
+            heading: read('navigation.headingTrue'),
+        });
+        return course === null ? null : (course / RAD % 360 + 360) % 360;
     }
 
     // ────────── GEOMETRY HELPERS ──────────
