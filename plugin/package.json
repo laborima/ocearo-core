@@ -61,7 +61,7 @@
   "signalk-plugin-enabled-by-default": false,
   "signalkPlugin": {
     "id": "ocearo-core",
-    "name": "Océaro Core",
+    "name": "Ocearo Core",
     "description": "The voice of the boat: COLREG collision watch, anchor watch, SHOM bathymetry, weather, engine and battery monitoring, sail coaching and logbook, spoken aloud"
   },
   "engines": {
@@ -81,7 +81,7 @@
     "LICENSE"
   ],
   "signalk": {
-    "displayName": "Océaro Core",
+    "displayName": "Ocearo Core – voice & collision watch",
     "appIcon": "./icons/ocearo-core.webp",
     "screenshots": [
       "https://raw.githubusercontent.com/laborima/ocearo-ui/main/docs/screenshots/colregs.jpg",

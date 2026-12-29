@@ -193,7 +193,7 @@ module.exports = function(app) {
     let components = {};
     
     plugin.id = 'ocearo-core';
-    plugin.name = 'Océaro Core';
+    plugin.name = 'Ocearo Core';
     plugin.description = 'Assistant marin intelligent : briefings météo/marées, coaching voile, analyse AIS, alertes vocales via Ollama LLM et Piper TTS';
     
     // Load schema

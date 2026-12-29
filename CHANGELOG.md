@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **The safety watch runs on its own**: depth, collisions, distress beacons, alarms and failures no longer wait for the logbook, the weather or the AI model.
+- **One collision calculation for the voice and the display**: they give the same closest point and the same right of way.
+- **New name in the App Store**: "Ocearo Core – voice & collision watch".
+
+### Fixed
+
+- **A logbook that did not answer** kept the alarms from starting, or stopped the collision watch without a word.
+- **Anchor alarm radius limited to 500 m**: a mistyped radius left the drag alarm silent.
+
 ## [1.4.2] - 2026-12-28
 
 ### Added

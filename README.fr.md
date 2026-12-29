@@ -104,7 +104,7 @@ npm install ~/ocearo-core/plugin
 sudo systemctl restart signalk
 ```
 
-Activez-le ensuite dans **Admin UI → Server → Plugin Config → Océaro Core**. Mise à jour d'une installation depuis les sources : `git -C ~/ocearo-core pull` puis redémarrage du serveur.
+Activez-le ensuite dans **Admin UI → Server → Plugin Config → Ocearo Core**. Mise à jour d'une installation depuis les sources : `git -C ~/ocearo-core pull` puis redémarrage du serveur.
 
 ### Plugins Signal K compagnons
 
@@ -165,7 +165,7 @@ Les faits — la règle, qui s'écarte, les chiffres — sont toujours établis 
 
 ## Configuration
 
-Dans **Admin UI → Plugin Config → Océaro Core**. Les réglages principaux :
+Dans **Admin UI → Plugin Config → Ocearo Core**. Les réglages principaux :
 
 | Réglage | Défaut | Description |
 |---------|--------|-------------|
@@ -245,6 +245,7 @@ plugin/
 │   ├── anchor/           Anchor API, alarme de dérapage, état persistant
 │   ├── bathymetry/       catalogue SHOM, grilles, tuiles, encodeur PNG
 │   ├── brain/            orchestrateur : planification, modes, briefing, ne pas déranger
+│   ├── safety/           la veille : profondeur, collisions, balises de détresse, alarmes, pannes
 │   ├── controller/       manette PlayStation → pilote automatique
 │   ├── dataprovider/     Signal K, météo, marées
 │   ├── llm/ voice/       client Ollama, moteurs de synthèse vocale
