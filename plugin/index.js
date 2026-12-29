@@ -241,6 +241,18 @@ module.exports = function(app) {
             };
         }
         
+        // A folder that cannot be read or written (full disk, rights) must not
+        // take the alarms away with it
+        const missing = [];
+        const startOptional = async (name, component) => {
+            try {
+                await component.start();
+            } catch (error) {
+                missing.push(name);
+                app.error(`The ${name} could not start, going on without it: ${error.stack || error.message}`);
+            }
+        };
+
         try {
             // Initialize components with individual error handling
             
@@ -259,12 +271,11 @@ module.exports = function(app) {
                 
                 app.debug('Initializing Memory Manager...');
                 components.memoryManager = new MemoryManager(app, options);
-                await components.memoryManager.start();
+                await startOptional('memory', components.memoryManager);
 
                 app.debug('Initializing Logbook Manager...');
                 components.logbookManager = new LogbookManager(app, options);
-                await components.logbookManager.start();
-    
+                await startOptional('logbook', components.logbookManager);
                 
                 app.debug('Initializing ConfigManager...');
                 components.configManager = new ConfigManager(app, {
@@ -302,7 +313,7 @@ module.exports = function(app) {
             }
             
             app.debug('Set running status...');
-            app.setPluginStatus('Running');
+            app.setPluginStatus(missing.length ? `Running without: ${missing.join(', ')} (see the server log)` : 'Running');
             app.debug('ocearo-core plugin started successfully');
             
         } catch (error) {

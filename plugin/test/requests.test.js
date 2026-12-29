@@ -121,7 +121,7 @@ test('the startup report names what needs care: an empty battery, a full waste t
         tankLevels: { blackWater_0: { type: 'blackWater', level: 95, margin: 5, status: 'low' } },
         sailRecommendations: { adjustments: [{ priority: 'high', action: 'reef' }, { priority: 'low', action: 'nothing' }] }
     }, {}, brain.cm);
-    for (const expected of [/Moderate breeze/, /5\.5m/, /reef/, /blackWater 95%/, /house 15% 11\.9V/]) assert.match(report.speech, expected);
+    for (const expected of [/Moderate breeze/, /5\.5m/, /reef/, /black water 95%/, /house 15% 11\.9V/]) assert.match(report.speech, expected);
     assert.doesNotMatch(report.speech, /engine|nothing/);
     assert.strictEqual(generateStartupReport({}, {}, brain.cm).confidence, 0.5);
 });

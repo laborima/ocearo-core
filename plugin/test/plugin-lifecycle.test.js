@@ -87,3 +87,20 @@ test('the server log keeps the cause of an error', (t) => {
     server.app.error('Failed:', new Error('disk full').message);
     assert.deepStrictEqual(server.errors, ['Failed: disk full']);
 });
+
+test('a logbook or memory folder that cannot be used does not take the alarms away', async (t) => {
+    const server = fakeServer(t);
+    // Files where the folders should be
+    fs.writeFileSync(path.join(server.dir, 'ocearo-logbook'), '');
+    fs.writeFileSync(path.join(server.dir, 'memory'), '');
+    const plugin = createPlugin(server.app);
+    const { handlers } = routesOf(plugin);
+    t.after(() => plugin.stop());
+    await plugin.start(OPTIONS);
+    assert.strictEqual(server.pluginError, null);
+    assert.match(server.status, /^Running without: logbook/);
+    const { status, body } = await request(handlers['get /health']);
+    assert.strictEqual(status, 200);
+    assert.strictEqual(body.components.brain, true);
+    assert.strictEqual((await request(handlers['get /navigation/anchor/status'])).body.state, 'raised');
+});

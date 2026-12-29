@@ -141,3 +141,10 @@ test('without the AI, the reef advice is said, not a sail plan made up from the 
 
     assert.strictEqual(off.getFallbackAlertMessage({ message: 'Hatch open', value: null }), 'Alert: Hatch open');
 });
+
+test('the tidal coefficient is read under either of its names', () => {
+    const provider = new TidesProvider({ debug() {}, error() {} }, {});
+    assert.equal(provider._transform({ coefficient: 78 }).current.coefficient, 78);
+    assert.equal(provider._transform({ coeffNow: 95 }).current.coefficient, 95);
+    assert.equal(provider._transform({}).current.coefficient, null);
+});

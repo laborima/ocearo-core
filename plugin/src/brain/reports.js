@@ -158,7 +158,7 @@ function generateStartupReport(analysisResults, config, cm) {
         const lowTanks = Object.entries(tanks).filter(([_, tank]) => tank.status === 'low');
         
         if (criticalTanks.length > 0) {
-            parts.push(`${cm.t('reports.tanks')}: ${criticalTanks.map(([id, tank]) => `${tank.type} ${tank.level}%`).join(', ')}`);
+            parts.push(`${cm.t('reports.tanks')}: ${criticalTanks.map(([id, tank]) => `${cm.t(`reports.tank_${tank.type}`)} ${tank.level}%`).join(', ')}`);
             summary.push(`${cm.t('reports.tanks')}: ${cm.t('reports.tanks_critical', { count: criticalTanks.length })}`);
         } else if (lowTanks.length > 0) {
             summary.push(`${cm.t('reports.tanks')}: ${cm.t('reports.tanks_low', { count: lowTanks.length })}`);
