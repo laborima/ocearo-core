@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const createPlugin = require('../index.js');
+const { PROFILE, BOAT } = require('./fixtures/profile');
 
 const fakeServer = (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocearo-plugin-'));
@@ -79,6 +80,22 @@ test('the plugin starts, answers and stops, and can be stopped while it starts',
     assert.strictEqual(server.status, 'Stopped');
     assert.strictEqual((await request(handlers['get /health'])).status, 503);
     assert.deepStrictEqual(server.errors, []);
+});
+
+test('the boat is given by the crew, kept, and read by every display', async (t) => {
+    const server = fakeServer(t);
+    const plugin = createPlugin(server.app);
+    const { handlers } = routesOf(plugin);
+    t.after(() => plugin.stop());
+    // An option saved by an earlier version names a boat: it is not taken for this one
+    await plugin.start({ ...OPTIONS, boat: 'dufour310gl' });
+    assert.deepStrictEqual((await request(handlers['get /boat'])).body, { boat: null });
+    const refused = await request(handlers['put /boat'], { body: { model: 'Trial 31' } });
+    assert.deepStrictEqual([refused.status, refused.body.fields], [400, ['draft']]);
+    assert.strictEqual((await request(handlers['put /boat'], { body: PROFILE })).status, 200);
+    await plugin.stop();
+    await plugin.start(OPTIONS);
+    assert.deepStrictEqual((await request(handlers['get /boat'])).body, { boat: BOAT });
 });
 
 test('the server log keeps the cause of an error', (t) => {

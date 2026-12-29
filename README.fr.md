@@ -171,7 +171,6 @@ Dans **Admin UI → Plugin Config → Ocearo Core**. Les réglages principaux :
 |---------|--------|-------------|
 | `language` | `fr` | `en` ou `fr` |
 | `personality` | `jarvis` | `professional`, `jarvis`, `friend`, `sea dog` |
-| `boat` | `dufour310gl` | Profil du bateau (polaires, tirant d'eau) dans `plugin/config/boats/` |
 | `mode` | `sailing` | Mode au démarrage |
 | `llm.enabled` · `llm.ollamaHost` · `llm.model` | `true` · `http://localhost:11434` · `gemma3n:e2b` | Messages IA |
 | `voice.enabled` · `voice.backend` | `true` · `kokoro` | Voix ; `voice.kokoroVoiceEn` / `kokoroVoiceFr`, `voice.piper.*` |
@@ -185,6 +184,8 @@ Dans **Admin UI → Plugin Config → Ocearo Core**. Les réglages principaux :
 | `startupAnalysis.enabled` | `true` | Briefing vocal au démarrage |
 | `schedules.alertCheck` · `sailAnalysis` · `aisCheck` · `weatherUpdate` | `30` · `120` · `15` · `300` s | Fréquence de chaque analyse |
 | `controller.enabled` · `engageHoldMs` | `true` · `1000` | Télécommande de pilote |
+
+Le bateau (tirant d'eau, polaire) ne se règle pas ici : renseignez-le une fois dans Ocearo, **Réglages → Mon bateau**, la voix et tous les écrans s'en servent. Sans polaire, les conseils de route et de régate se taisent.
 
 La liste complète, avec les descriptions, est dans l'Admin UI et dans [`plugin/schema.json`](plugin/schema.json).
 
@@ -201,6 +202,7 @@ Sous `/plugins/ocearo-core/`. Débit limité par client : 120 requêtes/min, 10/
 | `/speak` | POST | `{ text, priority }` |
 | `/mode` | POST | `{ mode }` |
 | `/dnd` | GET / POST | Ne pas déranger : `{ mode: 'off' \| 'safety' \| 'all', durationMinutes }` |
+| `/boat` | GET / PUT | Fiche du bateau : dimensions, tirant d'eau, polaire (400 avec les `fields` à corriger) |
 | `/system/metrics` | GET | Processeur, température, mémoire, stockage de l'hôte |
 | `/navigation/anchor/drop` · `raise` · `radius` · `reposition` | POST | Signal K Anchor API |
 | `/navigation/anchor` · `/status` · `/track` | GET | État, statut, trace d'évitage (`?limit=N`) |
@@ -260,7 +262,7 @@ Plus de détails dans [docs/](docs/) : [architecture](docs/ARCHITECTURE.md), [co
 
 ## Contribuer
 
-Rapports de bugs, idées, traductions et pull requests sont les bienvenus — lisez [CONTRIBUTING.md](CONTRIBUTING.md) et ouvrez une [issue](https://github.com/laborima/ocearo-core/issues). Bonnes premières contributions : une nouvelle langue dans `plugin/config/locales/`, un profil de bateau avec ses polaires dans `plugin/config/boats/`, ou un test pour une analyse. Les changements sont listés dans le [CHANGELOG](CHANGELOG.md).
+Rapports de bugs, idées, traductions et pull requests sont les bienvenus — lisez [CONTRIBUTING.md](CONTRIBUTING.md) et ouvrez une [issue](https://github.com/laborima/ocearo-core/issues). Bonnes premières contributions : une nouvelle langue dans `plugin/config/locales/` ou un test pour une analyse. Les changements sont listés dans le [CHANGELOG](CHANGELOG.md).
 
 [![Buy Me A Coffee](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/laborima)
 

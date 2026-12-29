@@ -26,11 +26,10 @@ class SailCourseAnalyzer {
         this.llm = llm;
         this.cm = cm;
 
-        // Manoeuvre time penalties in seconds (boat config or defaults)
-        const boatPenalties = cm.boatValue('maneuverPenalties', {});
+        // Manoeuvre time penalties in seconds
         this.maneuverPenalty = {
-            tack: boatPenalties.tackSeconds || config.sailing?.tackPenalty || 45,
-            gybe: boatPenalties.gybeSeconds || config.sailing?.gybePenalty || 30
+            tack: config.sailing?.tackPenalty || 45,
+            gybe: config.sailing?.gybePenalty || 30
         };
     }
 
@@ -40,21 +39,22 @@ class SailCourseAnalyzer {
      * @param {number} targetBearing Target bearing in degrees
      * @param {object} windData Wind data {speed, direction}
      * @param {object} context Navigation context
-     * @returns {object} Full course analysis
+     * @returns {object} Full course analysis; nothing recommended without a polar
      */
     async analyzeCourse(vesselData, targetBearing, windData, context) {
         try {
+            if (!this.cm.getOptimalTWA(windData.speed)) return this.getFallbackAnalysis(vesselData, targetBearing);
             const windRange = this.cm.getWindRange(windData.speed);
             const current = this.calculateSailingParameters(vesselData, windData, windRange, targetBearing);
-            const laylines = this._calculateLaylines(windData.direction, windRange);
+            const laylines = this._calculateLaylines(windData.direction, windData.speed);
 
             const options = this.calculateCourseOptions(
                 vesselData.heading, targetBearing,
-                windData.direction, windData.speed, windRange
+                windData.direction, windData.speed
             );
 
             const evaluations = options.map(option =>
-                this.evaluateCourseOption(option, targetBearing, windData.speed, vesselData.speed, windRange)
+                this.evaluateCourseOption(option, targetBearing, windData.speed, vesselData.speed)
             );
 
             const recommended = this.selectBestCourse(evaluations, current);
@@ -96,7 +96,7 @@ class SailCourseAnalyzer {
         );
         const polarSpeed = this.cm.polar(windData.speed, twa);
         const efficiency = polarSpeed > 0 ? Math.min(vesselData.speed / polarSpeed, 1.5) : 0;
-        const optTWA = this.cm.getOptimalTWA(windRange);
+        const optTWA = this.cm.getOptimalTWA(windData.speed);
         const vmgUpwind = this.cm.polar(windData.speed, optTWA.upwind) *
             Math.cos(optTWA.upwind * Math.PI / 180);
         const vmgDownwind = this.cm.polar(windData.speed, optTWA.downwind) *
@@ -122,8 +122,8 @@ class SailCourseAnalyzer {
      * Calculate layline bearings for upwind and downwind.
      * @returns {object} {portUpwind, stbdUpwind, portDownwind, stbdDownwind, optimalUpwindTWA, optimalDownwindTWA}
      */
-    _calculateLaylines(windDirection, windRange) {
-        const opt = this.cm.getOptimalTWA(windRange);
+    _calculateLaylines(windDirection, windSpeed) {
+        const opt = this.cm.getOptimalTWA(windSpeed);
         return {
             portUpwind: this.normalizeAngle(windDirection + opt.upwind),
             stbdUpwind: this.normalizeAngle(windDirection - opt.upwind),
@@ -139,10 +139,10 @@ class SailCourseAnalyzer {
     /**
      * Calculate all course options: direct, tacking, gybing.
      */
-    calculateCourseOptions(currentHeading, targetBearing, windDirection, windSpeed, windRange) {
+    calculateCourseOptions(currentHeading, targetBearing, windDirection, windSpeed) {
         const options = [];
         const directTWA = this.calculateTWA(targetBearing, windDirection);
-        const opt = this.cm.getOptimalTWA(windRange);
+        const opt = this.cm.getOptimalTWA(windSpeed);
         // Wind on the port side = port tack: staying on it costs no manoeuvre
         const onPort = this._angleDiff(currentHeading, windDirection) > 0;
         const toPort = onPort ? 0 : 1;
@@ -198,7 +198,7 @@ class SailCourseAnalyzer {
     /**
      * Evaluate a course option with VMG toward target and manoeuvre penalties.
      */
-    evaluateCourseOption(option, targetBearing, windSpeed, currentSpeed, windRange) {
+    evaluateCourseOption(option, targetBearing, windSpeed, currentSpeed) {
         const polarSpeed = this.cm.polar(windSpeed, option.twa);
 
         // VMG toward target = boat speed * cos(angle between heading and target)
@@ -363,11 +363,10 @@ class SailCourseAnalyzer {
     }
 
     /**
-     * Get polar speed using wind-range-dependent table with linear interpolation.
+     * Boat speed from the polar.
      * @param {number} windSpeed Wind speed in knots
      * @param {number} twa True wind angle in degrees
-     * @param {string} windRange Wind range category
-     * @returns {number} Expected boat speed in knots
+     * @returns {number|null} knots, null without a polar
      */
     getPolarSpeed(windSpeed, twa) {
         return this.cm.polar(windSpeed, twa);

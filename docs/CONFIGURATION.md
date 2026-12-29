@@ -8,7 +8,6 @@ Every setting of the plugin, as in [`plugin/schema.json`](../plugin/schema.json)
 |---|---|---|
 | `language` | `"fr"` | Language for voice assistant and reports. Values: `en`, `fr`. |
 | `personality` | `"jarvis"` | Voice assistant tone. Values: `professional`, `jarvis`, `friend`, `sea dog`. |
-| `boat` | `"dufour310gl"` | Boat config file name without .json. E.g. dufour310gl |
 | `mode` | `"sailing"` | Mode used when the automatic mode is disabled. With it enabled, the system starts moored (anchored if the anchor was down) and switches to sailing or motoring once the boat moves. Values: `sailing`, `anchored`, `motoring`, `moored`, `racing`. |
 
 ## Automatic mode
@@ -146,4 +145,6 @@ A few settings have no field in the Admin UI; add them to the `configuration` ob
 
 ## Boat profile
 
-`boat` names a file of `plugin/config/boats/` (without `.json`): dimensions, draft, sails and polars. Copy `dufour310gl.json` to describe yours.
+Entered in Ocearo, **Settings → My boat**, and kept by the plugin in `ocearo-boat.json` (its data folder): type, dimensions, draft, polar. `GET` and `PUT /plugins/ocearo-core/boat` read and write it. There is no default boat: without a polar, the course and racing advice stay silent.
+
+An install made before 1.5.0 used the Dufour 310 without saying so. It is asked once for its boat; the Dufour 310 can be chosen there.

@@ -9,8 +9,10 @@ const SailSettings = require('../src/analyses/sailsettings');
 const MeteoAnalyzer = require('../src/analyses/meteo');
 const ConfigManager = require('../src/config');
 
+const { BOAT } = require('./fixtures/profile');
+
 const app = { debug() {}, error() {}, getSelfPath() {} };
-const cm = new ConfigManager(app, { language: 'en' });
+const cm = new ConfigManager(app, { language: 'en', boat: BOAT });
 const llm = { isConnected: () => false };
 const hours = (h) => new Date(Date.now() + h * 3600e3).toISOString();
 
@@ -82,7 +84,7 @@ test('weather: no window without a forecast, no gust alert in light air', () => 
 });
 
 test('polar: below the lightest wind of the table the boat slows down with it', () => {
-    const lightest = cm._boat.polars.tws[0];
+    const lightest = cm.boat().polar.vpp.speeds[0];
     assert.strictEqual(cm.polar(0, 90), 0);
     assert.ok(cm.polar(lightest / 2, 90) < cm.polar(lightest, 90));
 });
@@ -112,11 +114,11 @@ test('racing: close-hauled on the right tack, no pinching and no tack onto the s
     assert.ok(text((await race(30, 10)).expertAdvice).includes(cm.t('racing.advice.pinching')));
 });
 
-test('course: tack only onto the other tack, with the gain; the boat file gives the time it takes', async () => {
+test('course: tack only onto the other tack, with the gain; the settings give the time it takes', async () => {
     const SailCourse = require('../src/analyses/sailcourse');
-    const course = new SailCourse(app, { sailing: { useLLMAnalysis: false } }, llm, cm);
+    const course = new SailCourse(app, { sailing: { useLLMAnalysis: false, tackPenalty: 40 } }, llm, cm);
     assert.deepStrictEqual(course.maneuverPenalty, { tack: 40, gybe: 30 });
-    assert.strictEqual(new RacingAnalyzer(app, {}, llm, cm, null).tackPenalty, 40);
+    assert.strictEqual(new RacingAnalyzer(app, {}, llm, cm, null).tackPenalty, 45);
     const advise = async (heading) => (await course.analyzeCourse({ heading, speed: 3 }, 10, { speed: 12, direction: 0 }, {})).recommended;
     const { heading } = await advise(0);
     assert.strictEqual((await advise(heading)).changeWorthwhile, false, 'already on it');

@@ -29,10 +29,8 @@ class RacingAnalyzer {
         this.cm = cm;
         this.weatherProvider = weatherProvider;
 
-        // Manoeuvre penalties from boat config or defaults
-        const boatPenalties = cm.boatValue('maneuverPenalties', {});
-        this.tackPenalty = boatPenalties.tackSeconds || config.sailing?.tackPenalty || 45;  // seconds
-        this.gybePenalty = boatPenalties.gybeSeconds || config.sailing?.gybePenalty || 30;  // seconds
+        this.tackPenalty = config.sailing?.tackPenalty || 45;  // seconds
+        this.gybePenalty = config.sailing?.gybePenalty || 30;  // seconds
     }
 
     /**
@@ -84,17 +82,17 @@ class RacingAnalyzer {
             const vmgMark = this._calculateVMGtoTarget(sogKts, cogDeg, bearingDeg);
 
             // Optimal VMG options from polar
-            const windRange = this.cm.getWindRange(windSpeedKts);
-            const optimalTWA = this.cm.getOptimalTWA(windRange);
+            const optimalTWA = this.cm.getOptimalTWA(windSpeedKts);
+            if (!optimalTWA) return this._missingDataResult(nextWaypoint, this.cm.hasPolar() ? 'missing_data' : 'no_polar');
             const polarSpeed = this.cm.polar(windSpeedKts, twaBoat);
             const efficiency = polarSpeed > 0 ? Math.min(sogKts / polarSpeed, 1.5) : 0;
 
             // Laylines toward the mark
-            const laylines = this._calculateLaylines(windDirDeg, bearingDeg, windRange);
+            const laylines = this._calculateLaylines(windDirDeg, bearingDeg, optimalTWA);
 
             // Course options
             const courseOptions = this._evaluateCourseOptions(
-                bearingDeg, windDirDeg, windSpeedKts, sogKts, windRange, optimalTWA, headingDeg
+                bearingDeg, windDirDeg, windSpeedKts, sogKts, optimalTWA, headingDeg
             );
             const bestOption = courseOptions[0];
 
@@ -168,8 +166,7 @@ class RacingAnalyzer {
 
     // ─── LAYLINES ─────────────────────────────────────────────────────────────
 
-    _calculateLaylines(windDir, markBearing, windRange) {
-        const opt = this.cm.getOptimalTWA(windRange);
+    _calculateLaylines(windDir, markBearing, opt) {
         const twaMark = this._calculateTWA(markBearing, windDir);
         const isUpwind = twaMark < opt.upwind;
         const isDownwind = twaMark > opt.downwind;
@@ -188,7 +185,7 @@ class RacingAnalyzer {
 
     // ─── COURSE OPTIONS ───────────────────────────────────────────────────────
 
-    _evaluateCourseOptions(markBearing, windDir, windSpeedKts, currentSpeedKts, windRange, optimalTWA, heading) {
+    _evaluateCourseOptions(markBearing, windDir, windSpeedKts, currentSpeedKts, optimalTWA, heading) {
         const options = [];
 
         const buildOption = (type, heading, tacks, gybes) => {
@@ -387,11 +384,12 @@ class RacingAnalyzer {
         };
     }
 
-    _missingDataResult(waypoint) {
-        const message = this.cm.t('racing.missing_data');
+    /** @param {string} status  the text racing.<status> says what is missing */
+    _missingDataResult(waypoint, status = 'missing_data') {
+        const message = this.cm.t(`racing.${status}`);
         return {
             waypoint,
-            status: 'missing_data',
+            status,
             message,
             expertAdvice: [],
             analysis: null,

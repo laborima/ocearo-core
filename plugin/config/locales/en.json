@@ -379,7 +379,8 @@
       "strong_wind": "Strong wind, {speed} knots. Check reefs and stability.",
       "approaching_mark": "Approaching the mark. Prepare the tack or gybe and plan the rounding."
     },
-    "missing_data": "Wind, heading or position is missing for tactical advice."
+    "missing_data": "Wind, heading or position is missing for tactical advice.",
+    "no_polar": "No polar for this boat: enter one in Ocearo, My boat, for tactical advice."
   },
   "route": {
     "no_destination": "No destination set.",
