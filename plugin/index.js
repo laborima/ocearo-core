@@ -162,6 +162,7 @@ const VoiceModule = require('./src/voice');
 const OrchestratorBrain = require('./src/brain');
 const LogbookManager = require('./src/logbook');
 const ConfigManager = require('./src/config');
+const BoatStore = require('./src/config/boat-store');
 const ControllerManager = require('./src/controller');
 const SystemMetrics = require('./src/system');
 const BathymetryManager = require('./src/bathymetry');
@@ -278,9 +279,10 @@ module.exports = function(app) {
                 await startOptional('logbook', components.logbookManager);
                 
                 app.debug('Initializing ConfigManager...');
+                components.boatStore = new BoatStore(app);
                 components.configManager = new ConfigManager(app, {
                     language: options.language || 'fr',
-                    boat: options.boat || 'dufour310gl',
+                    boat: components.boatStore.load(),
                     personality: options.personality || 'jarvis'
                 });
 
@@ -399,6 +401,25 @@ module.exports = function(app) {
                     error: 'Could not update controller configuration',
                     message: error.message
                 });
+            }
+        });
+
+        // ── The boat's profile, shared by the voice and every display ──────────
+        const boatReady = requireComponent(() => components.boatStore && components.configManager, 'Boat profile');
+
+        router.get('/boat', boatReady, (req, res) => {
+            res.json({ boat: components.boatStore.boat });
+        });
+
+        router.put('/boat', boatReady, (req, res) => {
+            try {
+                const { boat, errors } = components.boatStore.save(req.body);
+                if (!boat) return res.status(400).json({ error: 'Boat profile to correct', fields: errors });
+                components.configManager.setBoat(boat);
+                res.json({ boat });
+            } catch (error) {
+                app.error(`Could not save the boat profile: ${error.message}`);
+                res.status(500).json({ error: 'Could not save the boat profile' });
             }
         });
 

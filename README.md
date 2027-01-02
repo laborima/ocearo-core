@@ -173,7 +173,6 @@ In **Admin UI → Plugin Config → Ocearo Core**. The main settings:
 |---------|---------|-------------|
 | `language` | `fr` | `en` or `fr` |
 | `personality` | `jarvis` | `professional`, `jarvis`, `friend`, `sea dog` |
-| `boat` | `dufour310gl` | Boat profile (polars, draft) in `plugin/config/boats/` |
 | `mode` | `sailing` | Starting mode |
 | `llm.enabled` · `llm.ollamaHost` · `llm.model` | `true` · `http://localhost:11434` · `gemma3n:e2b` | AI messages |
 | `voice.enabled` · `voice.backend` | `true` · `kokoro` | Voice; `voice.kokoroVoiceEn` / `kokoroVoiceFr`, `voice.piper.*` |
@@ -187,6 +186,8 @@ In **Admin UI → Plugin Config → Ocearo Core**. The main settings:
 | `startupAnalysis.enabled` | `true` | Spoken briefing at start |
 | `schedules.alertCheck` · `sailAnalysis` · `aisCheck` · `weatherUpdate` | `30` · `120` · `15` · `300` s | How often each analysis runs |
 | `controller.enabled` · `engageHoldMs` | `true` · `1000` | Autopilot remote |
+
+The boat (draft, polar) is not set here: enter it once in Ocearo, **Settings → My boat**, and the voice and every screen use it. Without a polar, course and racing advice stay silent.
 
 The full list, with descriptions, is in the Admin UI and in [`plugin/schema.json`](plugin/schema.json).
 
@@ -203,6 +204,7 @@ Under `/plugins/ocearo-core/`. Rate-limited per client: 120 requests/min, 10/min
 | `/speak` | POST | `{ text, priority }` |
 | `/mode` | POST | `{ mode }` |
 | `/dnd` | GET / POST | Do not disturb: `{ mode: 'off' \| 'safety' \| 'all', durationMinutes }` |
+| `/boat` | GET / PUT | Boat profile: dimensions, draft, polar (400 with the `fields` to correct) |
 | `/system/metrics` | GET | Host CPU, temperature, memory, storage |
 | `/navigation/anchor/drop` · `raise` · `radius` · `reposition` | POST | Signal K Anchor API |
 | `/navigation/anchor` · `/status` · `/track` | GET | State, status, swing track (`?limit=N`) |
@@ -262,7 +264,7 @@ More in [docs/](docs/): [architecture](docs/ARCHITECTURE.md), [configuration](do
 
 ## Contributing
 
-Bug reports, ideas, translations and pull requests are welcome — read [CONTRIBUTING.md](CONTRIBUTING.md) and open an [issue](https://github.com/laborima/ocearo-core/issues). Good first contributions: a new language in `plugin/config/locales/`, a boat profile with its polars in `plugin/config/boats/`, or a test for an analysis. Changes are listed in the [CHANGELOG](CHANGELOG.md).
+Bug reports, ideas, translations and pull requests are welcome — read [CONTRIBUTING.md](CONTRIBUTING.md) and open an [issue](https://github.com/laborima/ocearo-core/issues). Good first contributions: a new language in `plugin/config/locales/` or a test for an analysis. Changes are listed in the [CHANGELOG](CHANGELOG.md).
 
 [![Buy Me A Coffee](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/laborima)
 
