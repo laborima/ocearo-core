@@ -2,15 +2,14 @@
  * ConfigManager — Central configuration and i18n system.
  *
  * Loads:
- * - Boat config  (config/boats/{boatId}.json)   → polars, sails, keel, dimensions, limits
  * - Locale files (config/locales/{lang}.json)    → all human-readable strings
  * - Actions      (config/actions.json)           → trim guides, reef rules, safety triggers
  *
  * Provides:
  * - t(key, params)        → translated string with variable interpolation
- * - boat()                → boat configuration object
+ * - boat()                → the boat's profile given by the crew, null without one
  * - actions()             → actions configuration object
- * - polar(tws, twa)       → interpolated boat speed from polar table
+ * - polar(tws, twa)       → boat speed from the boat's polar, null without one
  * - getWindStrength(kts)  → wind strength category
  * - getPointOfSail(twa)   → point of sail name
  * - getTrim(pointOfSail)  → trim guide for given point of sail
@@ -20,23 +19,24 @@
 const path = require('path');
 const fs = require('fs');
 
+const { createPolar } = require('../common/boat.cjs');
+
 const CONFIG_DIR = path.resolve(__dirname, '../../config');
 
 class ConfigManager {
     /**
      * @param {object} app    SignalK app object (for debug logging)
-     * @param {object} opts   { language: 'fr', boat: 'dufour310gl', personality: 'jarvis' }
+     * @param {object} opts   { language: 'fr', boat: profile (see common/boat.cjs), personality: 'jarvis' }
      */
     constructor(app, opts = {}) {
         this.app = app;
         this.language = opts.language || 'fr';
-        this.boatId = opts.boat || 'dufour310gl';
         this.personality = opts.personality || 'jarvis';
 
         this._locales = {};
-        this._boat = {};
         this._actions = {};
 
+        this.setBoat(opts.boat);
         this._load();
     }
 
@@ -45,7 +45,6 @@ class ConfigManager {
      */
     _load() {
         this._locales = this._loadJson(`locales/${this.language}.json`, {});
-        this._boat = this._loadJson(`boats/${this.boatId}.json`, {});
         this._actions = this._loadJson('actions.json', {});
 
         // Also preload fallback locale (en) if current is not en
@@ -55,7 +54,7 @@ class ConfigManager {
             this._fallbackLocale = this._locales;
         }
 
-        this._debug(`ConfigManager loaded: boat=${this.boatId}, lang=${this.language}, personality=${this.personality}`);
+        this._debug(`ConfigManager loaded: lang=${this.language}, personality=${this.personality}`);
     }
 
     /**
@@ -137,22 +136,17 @@ class ConfigManager {
     // ─────────── BOAT CONFIG ───────────
 
     /**
-     * Get the full boat configuration object.
-     * @returns {object}
+     * The boat on board, as the crew described her.
+     * @returns {object|null}
      */
     boat() {
         return this._boat;
     }
 
-    /**
-     * Get a specific boat config value by dotted path.
-     * @param {string} key  e.g. 'keel.draftDown' or 'limits.reef1Trigger'
-     * @param {*} fallback
-     * @returns {*}
-     */
-    boatValue(key, fallback) {
-        const value = this._resolve(this._boat, key);
-        return value !== undefined ? value : fallback;
+    /** @param {object|null} [profile]  a checked profile (cleanBoat); advice follows at once */
+    setBoat(profile = null) {
+        this._boat = profile;
+        this._polar = createPolar(profile?.polar?.vpp);
     }
 
     // ─────────── ACTIONS CONFIG ───────────
@@ -184,123 +178,22 @@ class ConfigManager {
         return rules.find(r => r.windStrength === windStrength) || null;
     }
 
-    /**
-     * Get all applicable reef rules for current conditions.
-     * @param {object} conditions { trueWindSpeed, gustFactor, windStrength, twa }
-     * @returns {Array}
-     */
-    getApplicableReefRules(conditions) {
-        const rules = this._actions.reefing?.rules || [];
-        const boatLimits = this._boat.limits || {};
-        const applicable = [];
-
-        for (const rule of rules) {
-            if (rule.id === 'reef1_wind' && conditions.trueWindSpeed >= (boatLimits.reef1Trigger || 18)) {
-                applicable.push(rule);
-            } else if (rule.id === 'reef2_wind' && conditions.trueWindSpeed >= (boatLimits.reef2Trigger || 25)) {
-                applicable.push(rule);
-            } else if (rule.id === 'storm_sails' && conditions.trueWindSpeed >= (boatLimits.stormSailsTrigger || 35)) {
-                applicable.push(rule);
-            } else if (rule.id === 'reef1_gust' && conditions.gustFactor > 1.3 &&
-                       conditions.windStrength === 'moderate' && conditions.twa < 60) {
-                applicable.push(rule);
-            }
-        }
-        return applicable;
-    }
-
-    /**
-     * Get keel management rules applicable to current conditions.
-     * @param {object} conditions { depth, keelDown, beaufort, mode }
-     * @returns {Array}
-     */
-    getKeelActions(conditions) {
-        const rules = this._actions.keelManagement?.rules || [];
-        const keel = this._boat.keel || {};
-        const applicable = [];
-
-        for (const rule of rules) {
-            if (rule.id === 'raise_shallow' &&
-                conditions.depth < (keel.raiseThresholdDepth || 2.5) && conditions.keelDown) {
-                applicable.push(rule);
-            } else if (rule.id === 'lower_offshore' &&
-                       conditions.depth > (keel.lowerThresholdDepth || 4.0) &&
-                       !conditions.keelDown && conditions.mode === 'sailing') {
-                applicable.push(rule);
-            } else if (rule.id === 'lower_heavy_weather' &&
-                       conditions.beaufort >= 6 && !conditions.keelDown) {
-                applicable.push(rule);
-            } else if (rule.id === 'raise_anchoring_shallow' &&
-                       conditions.mode === 'anchored' && conditions.depth < 3.0) {
-                applicable.push(rule);
-            }
-        }
-        return applicable;
-    }
-
     // ─────────── POLARS ───────────
 
+    /** @returns {boolean} true once the crew gave a polar for the boat */
+    hasPolar() {
+        return this._polar !== null;
+    }
+
     /**
-     * Interpolate boat speed from the boat's polar table.
+     * Boat speed from the boat's polar.
      * @param {number} tws True wind speed in knots
      * @param {number} twa True wind angle in degrees
-     * @returns {number} Expected boat speed in knots
+     * @returns {number|null} knots, null without a polar
      */
     polar(tws, twa) {
-        const polars = this._boat.polars;
-        if (!polars || !polars.tws || !polars.twa || !polars.speeds) {
-            return tws * 0.5;
-        }
-
-        const twsArr = polars.tws;
-        const twaArr = polars.twa;
-        const speeds = polars.speeds;
-
-        // Clamp TWA to 0-180
-        twa = Math.max(0, Math.min(180, Math.abs(twa)));
-
-        // Find TWS bracket
-        let twsLow = 0;
-        let twsHigh = twsArr.length - 1;
-        for (let i = 0; i < twsArr.length - 1; i++) {
-            if (tws >= twsArr[i] && tws <= twsArr[i + 1]) {
-                twsLow = i;
-                twsHigh = i + 1;
-                break;
-            }
-        }
-        if (tws <= twsArr[0]) { twsLow = 0; twsHigh = 0; }
-        if (tws >= twsArr[twsArr.length - 1]) { twsLow = twsArr.length - 1; twsHigh = twsArr.length - 1; }
-
-        // Find TWA bracket
-        let twaLow = 0;
-        let twaHigh = twaArr.length - 1;
-        for (let i = 0; i < twaArr.length - 1; i++) {
-            if (twa >= twaArr[i] && twa <= twaArr[i + 1]) {
-                twaLow = i;
-                twaHigh = i + 1;
-                break;
-            }
-        }
-        if (twa <= twaArr[0]) { twaLow = 0; twaHigh = 0; }
-        if (twa >= twaArr[twaArr.length - 1]) { twaLow = twaArr.length - 1; twaHigh = twaArr.length - 1; }
-
-        // Bilinear interpolation
-        const twsFrac = twsHigh === twsLow ? 0 :
-            (tws - twsArr[twsLow]) / (twsArr[twsHigh] - twsArr[twsLow]);
-        const twaFrac = twaHigh === twaLow ? 0 :
-            (twa - twaArr[twaLow]) / (twaArr[twaHigh] - twaArr[twaLow]);
-
-        const s00 = speeds[twsLow]?.[twaLow] || 0;
-        const s01 = speeds[twsLow]?.[twaHigh] || 0;
-        const s10 = speeds[twsHigh]?.[twaLow] || 0;
-        const s11 = speeds[twsHigh]?.[twaHigh] || 0;
-
-        const sLow = s00 + (s01 - s00) * twaFrac;
-        const sHigh = s10 + (s11 - s10) * twaFrac;
-        // Lighter than the table's first column: the boat slows with the wind
-        const lightAir = tws < twsArr[0] ? Math.max(0, tws) / twsArr[0] : 1;
-        return Math.round((sLow + (sHigh - sLow) * twsFrac) * lightAir * 10) / 10;
+        const speed = tws <= 0 && this._polar ? 0 : this._polar?.speed(tws, twa) ?? null;
+        return speed === null ? null : Math.round(speed * 10) / 10;
     }
 
     // ─────────── WIND / POINT OF SAIL CLASSIFICATION ───────────
@@ -337,17 +230,18 @@ class ConfigManager {
     }
 
     /**
-     * Get optimal TWA for upwind/downwind from boat config.
-     * @param {string} windRange  e.g. 'light', 'moderate', 'fresh', 'heavy'
-     * @returns {object} { upwind, downwind }
+     * Angles that gain most to windward and to leeward, from the polar.
+     * @param {number} windSpeed  True wind speed in knots
+     * @returns {{upwind: number, downwind: number}|null} whole degrees, null without a polar
      */
-    getOptimalTWA(windRange) {
-        const optTWA = this._boat.optimalTWA || {};
-        return optTWA[windRange] || optTWA.moderate || { upwind: 44, downwind: 150 };
+    getOptimalTWA(windSpeed) {
+        const upwind = this._polar?.upwind(windSpeed);
+        const downwind = this._polar?.downwind(windSpeed);
+        return upwind && downwind ? { upwind: Math.round(upwind.twa), downwind: Math.round(downwind.twa) } : null;
     }
 
     /**
-     * Map wind speed to wind range key (for polars and optimal TWA).
+     * Map wind speed to wind range key .
      * @param {number} windSpeed
      * @returns {string}
      */
@@ -391,12 +285,11 @@ class ConfigManager {
     }
 
     /**
-     * Reload configuration (e.g. after language or boat change).
-     * @param {object} opts  { language, boat, personality }
+     * Reload configuration (e.g. after a language change).
+     * @param {object} opts  { language, personality }
      */
     reload(opts = {}) {
         if (opts.language) this.language = opts.language;
-        if (opts.boat) this.boatId = opts.boat;
         if (opts.personality) this.personality = opts.personality;
         this._load();
     }

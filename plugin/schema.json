@@ -23,12 +23,6 @@
       ],
       "default": "jarvis"
     },
-    "boat": {
-      "type": "string",
-      "title": "Boat Model",
-      "description": "Boat config file name without .json. E.g. dufour310gl",
-      "default": "dufour310gl"
-    },
     "mode": {
       "type": "string",
       "title": "Operating Mode (automatic mode off)",

@@ -231,7 +231,7 @@ class OrchestratorBrain {
         this.logSystemEvent('startup', {
             summary: 'System started',
             mode: this.state.mode,
-            boat: this.cm?.boatValue('name', 'unknown'),
+            boat: this.cm?.boat()?.model || 'unknown',
             confidence: 1.0
         });
         
@@ -430,6 +430,13 @@ class OrchestratorBrain {
             const vesselData = await this.signalkProvider.getVesselData();
             const courseData = this.signalkProvider.getCourseData();
             const result = await this.racingAnalyzer.analyze(vesselData, courseData);
+            // Said once, not at every advice due
+            if (result.status === 'no_polar') {
+                if (!this._noPolarSaid) this.voice.speak(result.speechText, { priority: 'normal' });
+                this._noPolarSaid = true;
+                return;
+            }
+            this._noPolarSaid = false;
 
             this.state.lastRacingAdvice = {
                 ...result,
@@ -625,6 +632,8 @@ class OrchestratorBrain {
         // Sail trim advice is meaningless alongside, and the LLM run behind it is
         // the heaviest recurring job on the Pi.
         if (!this.isUnderway()) return;
+        // A motor boat has no sails to trim
+        if (this.cm.boat()?.type === 'motor') return;
         if (this.state.dnd === 'all') return;
         
         try {

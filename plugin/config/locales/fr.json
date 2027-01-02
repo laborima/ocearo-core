@@ -379,7 +379,8 @@
       "strong_wind": "Vent fort, {speed} nœuds. Vérifiez les ris et la stabilité.",
       "approaching_mark": "Approche de la marque. Préparez le virement ou l'empannage et anticipez le contournement."
     },
-    "missing_data": "Il manque le vent, le cap ou la position pour un conseil tactique."
+    "missing_data": "Il manque le vent, le cap ou la position pour un conseil tactique.",
+    "no_polar": "Pas de polaire pour ce bateau : renseignez-la dans Ocearo, Mon bateau, pour un conseil tactique."
   },
   "route": {
     "no_destination": "Aucune destination définie.",

@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Your boat, entered once**: draft, dimensions and polar are entered in Ocearo and used by the voice and every screen (`GET` / `PUT /boat`).
+
+### Changed
+
+- **No boat by default**: every boat got the polar of a Dufour 310 without knowing. Without your own polar, course and racing advice stay silent. The `boat` setting is gone: enter your boat in Ocearo, Settings, My boat.
+- **The voice and the screens use the same polar**, and the same best angles worked out from it.
+- **No sail trim advice on a motor boat.**
+
 ## [1.4.3] - 2026-12-29
 
 ### Changed
